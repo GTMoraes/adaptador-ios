@@ -130,6 +130,8 @@ private struct Restante: View {
                 Text(timerInterval: ini...fim, countsDown: true)
                     .monospacedDigit()
             }
+        } else if let r = s.resumo {
+            Text(r)
         } else if s.energiaSessao >= 0.01 {
             Text(F.energia(s))
         }
@@ -250,9 +252,9 @@ private enum Visual {
         switch s.estado {
         case AdaptadorAtributos.alimentando: return "alimentando"
         case AdaptadorAtributos.carregando:  return s.cheia ? "bateria cheia" : "carregando"
-        case AdaptadorAtributos.repouso:     return "em repouso"
+        case AdaptadorAtributos.repouso:     return s.resumo != nil ? "terminou" : "em repouso"
         case AdaptadorAtributos.semConexao:  return "sem conexão"
-        default:                             return "parado"
+        default:                             return s.resumo != nil ? "terminou" : "parado"
         }
     }
     static func rotuloFim(_ s: EstadoLA) -> String {

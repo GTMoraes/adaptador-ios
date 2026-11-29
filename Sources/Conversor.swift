@@ -295,6 +295,17 @@ final class Conversor: NSObject, ObservableObject {
         verificaSilencio()
         atualizaTelaAcesa()
         conferePermissao()
+        // o convite já cumpriu o papel: com o app aberto, a Live Activity começa sozinha
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["aovivo"])
+    }
+
+    /// App fechado e começou uma carga ou descarga: o iOS não deixa criar a Live Activity
+    /// em segundo plano, então vai uma notificação; o toque abre o app e ela começa.
+    private func convidarAoVivo(_ t: Telemetria) {
+        let titulo = t.carregando ? "Carregando a bateria · \(Fmt.w(t.pUsbc))" : "Alimentando · \(Fmt.w(t.pUsbc))"
+        var texto = "Toque para ver ao vivo na tela de bloqueio."
+        if t.socValida { texto += " Bateria em \(Fmt.pct(t.soc))." }
+        avisar(titulo, texto, id: "aovivo")
     }
 
     private func atualizaTelaAcesa() {
@@ -327,6 +338,14 @@ final class Conversor: NSObject, ObservableObject {
 
             let est = estimativa()
             for a in motor.processa(t, agora: Date(), tempoRestante: t.descarregando ? est?.tempo : nil) {
+                if a.id == "inicio" {
+                    if prefsAlertas.convite && ativ.querConvite {
+                        convidarAoVivo(t)
+                    } else if prefsAlertas.inicio {
+                        avisar(a.titulo, a.texto, id: a.id)
+                    }
+                    continue
+                }
                 avisar(a.titulo, a.texto, id: a.id)
             }
             ativ.recebeu(t, tempo: est?.tempo)

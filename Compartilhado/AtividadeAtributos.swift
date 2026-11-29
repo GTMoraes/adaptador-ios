@@ -22,6 +22,7 @@ struct AdaptadorAtributos: ActivityAttributes {
         var inicioFim: Date?          // desde quando a previsão vale (contagem regressiva)
         var cheia: Bool
         var ventoinha: Bool
+        var resumo: String?           // ao terminar: "Entregou 12 Wh em 40 min"
         var atualizado: Date
     }
 

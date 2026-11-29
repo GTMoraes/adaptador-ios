@@ -102,15 +102,15 @@ struct AjustesView: View {
             Toggle(isOn: $ativ.automatica) {
                 VStack(alignment: .leading) {
                     Text("Começar sozinha")
-                    Text("Ao abrir o app com o conversor alimentando ou carregando")
+                    Text("Com o app aberto, ou pelo convite quando ele estiver fechado")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            Picker("Encerrar quando parado", selection: $ativ.minutosParado) {
+            Picker("Some depois de terminar", selection: $ativ.minutosDepois) {
+                Text("2 min").tag(2)
                 Text("5 min").tag(5)
                 Text("10 min").tag(10)
                 Text("30 min").tag(30)
-                Text("Nunca").tag(0)
             }
             if !ativ.permitidaNoSistema {
                 Label("Desligadas para o Adaptador em Ajustes do iPhone", systemImage: "exclamationmark.triangle.fill")
@@ -122,8 +122,9 @@ struct AjustesView: View {
         } header: {
             Text("Live Activity")
         } footer: {
-            Text("O iOS só deixa começar com o app aberto. Depois ela segue sozinha com a tela bloqueada, "
-                 + "e é trocada por uma nova quando o app é aberto depois de 7 h (o limite do iOS é 8 h).")
+            Text("O iOS só deixa começar com o app aberto. Com ele fechado, no começo de uma carga ou descarga chega um "
+                 + "convite (Ajustes › Avisos); um toque e ela começa. Ao terminar, mostra o resumo e some no tempo escolhido. "
+                 + "É trocada por uma nova quando o app é aberto depois de 7 h (o limite do iOS é 8 h).")
         }
     }
 

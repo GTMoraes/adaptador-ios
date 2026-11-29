@@ -106,10 +106,17 @@ struct AlertasView: View {
         Section {
             Toggle("Parou de alimentar o aparelho", isOn: $conv.prefsAlertas.parouSaida)
             Toggle("A bateria parou de carregar antes de encher", isOn: $conv.prefsAlertas.parouEntrada)
+            Toggle(isOn: $conv.prefsAlertas.convite) {
+                VStack(alignment: .leading) {
+                    Text("Convite para a Live Activity")
+                    Text("Com o app fechado, quando começa a alimentar ou a carregar. Um toque e ela começa.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
             Toggle(isOn: $conv.prefsAlertas.inicio) {
                 VStack(alignment: .leading) {
                     Text("Começou a alimentar ou a carregar")
-                    Text("Bom para lembrar de abrir a Live Activity").font(.caption).foregroundStyle(.secondary)
+                    Text("Aviso simples, quando não houver convite").font(.caption).foregroundStyle(.secondary)
                 }
             }
         } header: {

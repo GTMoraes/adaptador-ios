@@ -31,7 +31,10 @@ SwiftUI + CoreBluetooth + Swift Charts, sem dependências. iOS 17 ou mais novo, 
   - potência na USB-C, % da bateria, potência na bateria, tensão e corrente, eficiência, energia da sessão;
   - hora em que a bateria acaba (alimentando) ou enche (carregando), com contagem regressiva feita pelo próprio iOS;
   - começa sozinha ao abrir o app com o conversor alimentando ou carregando (ou pelo botão no Painel e em Ajustes);
-  - encerra depois de 10 min parado (ajustável) ou 10 min sem conexão; renovada ao abrir o app depois de 7 h.
+  - com o app fechado, o iOS não deixa criá-la: no começo da carga ou da descarga chega um convite (notificação);
+    um toque abre o app e ela começa;
+  - ao terminar, mostra o resumo ("Entregou 12 Wh em 40 min") e some 5 min depois (ajustável), mesmo com o ESP32
+    já dormindo; 10 min sem conexão também encerra; renovada ao abrir o app depois de 7 h.
 - **Ajustes:**
   - capacidade nominal;
   - acender, apagar e alternar a tela do conversor;

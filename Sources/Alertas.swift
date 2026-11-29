@@ -19,6 +19,8 @@ struct PrefsAlertas: Codable, Equatable {
     var parouSaida = true
     var parouEntrada = true
     var inicio = false
+    /// Com o app fechado, no começo da carga ou da descarga: notificação que abre a Live Activity.
+    var convite = true
     // velocidade
     var queda = true
     var fimDispositivo = true
@@ -44,6 +46,7 @@ struct PrefsAlertas: Codable, Equatable {
         parouSaida = b(.parouSaida, p.parouSaida)
         parouEntrada = b(.parouEntrada, p.parouEntrada)
         inicio = b(.inicio, p.inicio)
+        convite = b(.convite, p.convite)
         queda = b(.queda, p.queda)
         fimDispositivo = b(.fimDispositivo, p.fimDispositivo)
         conexaoPerdida = b(.conexaoPerdida, p.conexaoPerdida)
@@ -271,7 +274,8 @@ final class MotorAlertas {
         if depois == .saindo || depois == .carregando {
             sessao = Sessao(tipo: depois, inicio: agora, eInicialC: depois == .saindo ? t.eSaiuC : t.eEntrouC,
                             eInicialBat: depois == .saindo ? t.eSaiuBat : t.eEntrouBat, socInicial: t.soc)
-            if prefs.inicio, antes != nil {
+            // "inicio" sai também para o convite da Live Activity; o Conversor decide qual dos dois mandar
+            if prefs.inicio || prefs.convite, antes != nil {
                 if depois == .saindo {
                     saida.append(Alerta(id: "inicio", titulo: "Alimentando um aparelho",
                                         texto: "\(Fmt.w(t.pUsbc)) saindo pela USB-C. Bateria em \(Fmt.pct(t.soc))."))
