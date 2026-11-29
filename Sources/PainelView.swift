@@ -65,9 +65,9 @@ struct PainelView: View {
                     Text(t.socValida ? Fmt.pct(t.soc) : "--")
                         .font(.system(size: 54, weight: .bold, design: .rounded))
                         .monospacedDigit()
-                    Label(t.estado.rotulo, systemImage: t.estado.icone)
+                    Label(t.rotuloEstado, systemImage: t.iconeEstado)
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(t.estado.cor)
+                        .foregroundStyle(t.corEstado)
                 }
             }
             .frame(width: 220, height: 220)

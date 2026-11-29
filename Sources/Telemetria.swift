@@ -38,6 +38,13 @@ struct Telemetria: Equatable {
     var cargaCompleta: Bool { carregando && (s31 & 0x10) != 0 }
     var dadosFrescos: Bool  { link & 0x01 != 0 }
     var modoSWD: Bool       { link & 0x02 != 0 }
+    /// Rótulo, ícone e cor do estado. Com a carga completa e o carregador ainda ligado,
+    /// o IP2366 continua dizendo "carregando" com 0 A: aí o certo é "Bateria cheia".
+    var cheiaNoCarregador: Bool { estado == .carregando && cargaCompleta }
+    var rotuloEstado: String { cheiaNoCarregador ? "Bateria cheia" : estado.rotulo }
+    var iconeEstado: String { cheiaNoCarregador ? "checkmark.circle.fill" : estado.icone }
+    var corEstado: Color { cheiaNoCarregador ? .green : estado.cor }
+
     /// Último pacote antes do sono profundo do ESP32 (tudo parado).
     var vaiDormir: Bool     { link & 0x04 != 0 }
 

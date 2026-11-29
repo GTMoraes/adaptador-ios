@@ -89,6 +89,8 @@ final class MotorAlertas {
         var avisouFim = false
         var avisouLento = false
         var avisouTempo = false
+        /// Menor tensão da bateria com carga (o ponto do corte; parada ela volta a subir).
+        var vMinCarga: Double = 99
     }
 
     private var firme: EstadoConversor?
@@ -180,6 +182,7 @@ final class MotorAlertas {
 
         // 3. potência dentro da sessão
         if var s = sessao, firme == s.tipo {
+            if t.descarregando, t.ibat > 0.5, t.vbat > 5 { s.vMinCarga = min(s.vMinCarga, t.vbat) }
             let p = t.pUsbc
             s.amostras += 1
             s.ema = s.amostras == 1 ? p : s.ema + (p - s.ema) / 15
@@ -255,9 +258,12 @@ final class MotorAlertas {
             let dur = agora.timeIntervalSince(s.inicio)
             if s.tipo == .saindo, prefs.parouSaida, dur >= 30 {
                 let wh = max(0, t.eSaiuC - s.eInicialC)
-                if t.socValida && t.soc <= 3 || (t.vbat > 5 && t.vbat < 16.3) {
-                    saida.append(Alerta(id: "parousaida", titulo: "Bateria esgotada",
-                                        texto: "O conversor desligou a saída (\(Fmt.v(t.vbat))). Entregou \(Fmt.wh(wh)) em \(Fmt.duracao(dur))."))
+                let vCorte = s.vMinCarga < 90 ? s.vMinCarga : t.vbat
+                if (t.socValida && t.soc <= 3) || (t.vbat > 5 && t.vbat < 16.3) || vCorte < 15.3 {
+                    var texto = "O conversor desligou a saída com a bateria em \(Fmt.v(vCorte)), com carga"
+                    if t.vbat > vCorte + 0.1 { texto += " (parada, voltou a \(Fmt.v(t.vbat)))" }
+                    texto += ". Entregou \(Fmt.wh(wh)) em \(Fmt.duracao(dur))."
+                    saida.append(Alerta(id: "parousaida", titulo: "Bateria esgotada", texto: texto))
                 } else {
                     saida.append(Alerta(id: "parousaida", titulo: "Parou de alimentar o aparelho",
                                         texto: "Entregou \(Fmt.wh(wh)) em \(Fmt.duracao(dur)). Bateria em \(Fmt.pct(t.soc))."))

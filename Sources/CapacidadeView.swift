@@ -47,7 +47,7 @@ struct CapacidadeView: View {
                         }
                     }
                     if let t = conv.tel {
-                        Linha(rotulo: "Agora", valor: "\(Fmt.v(t.vbat)) · \(Fmt.w(t.pBat)) · \(t.estado.rotulo.lowercased())")
+                        Linha(rotulo: "Agora", valor: "\(Fmt.v(t.vbat)) · \(Fmt.w(t.pBat)) · \(t.rotuloEstado.lowercased())")
                     }
                     Linha(rotulo: "Menor tensão com carga", valor: Fmt.v(x.menorVComCarga))
                     let semDados = ctx.date.timeIntervalSince(x.ultimaAtualizacao)
