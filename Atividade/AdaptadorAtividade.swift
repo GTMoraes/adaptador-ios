@@ -192,10 +192,6 @@ private struct CartaoBloqueio: View {
                         Text("·").foregroundStyle(.tertiary)
                         Text(F.energia(s))
                     }
-                    if s.ventoinha {
-                        Text("·").foregroundStyle(.tertiary)
-                        Image(systemName: "fan.fill")
-                    }
                     Spacer(minLength: 6)
                     Restante(context: context)
                 }
