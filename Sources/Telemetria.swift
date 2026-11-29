@@ -38,6 +38,8 @@ struct Telemetria: Equatable {
     var cargaCompleta: Bool { carregando && (s31 & 0x10) != 0 }
     var dadosFrescos: Bool  { link & 0x01 != 0 }
     var modoSWD: Bool       { link & 0x02 != 0 }
+    /// Último pacote antes do sono profundo do ESP32 (tudo parado).
+    var vaiDormir: Bool     { link & 0x04 != 0 }
 
     /// Potência na bateria (W).
     var pBat: Double { vbat * ibat }

@@ -139,6 +139,12 @@ final class AtividadeAoVivo: ObservableObject {
         }
     }
 
+    /// O ESP32 vai dormir porque está tudo parado: encerra (volta sozinha ao abrir o app com atividade).
+    func conversorDormiu() {
+        paradoDesde = nil
+        if activity != nil { encerra() }
+    }
+
     /// O Bluetooth caiu: mostra "sem conexão" com os últimos números.
     func semConexao() {
         guard activity != nil, var s = ultimoEstado else { return }

@@ -121,6 +121,7 @@ struct FaixaConexao: View {
     }
 
     private var cor: Color {
+        if conv.dormindo && conv.conexao != .conectado { return .indigo }
         switch conv.conexao {
         case .conectado: return (conv.tel?.dadosFrescos ?? false) ? .green : .yellow
         case .conectando, .procurando: return .yellow
@@ -129,6 +130,11 @@ struct FaixaConexao: View {
     }
 
     private func texto(agora: Date) -> String {
+        if conv.dormindo && conv.conexao != .conectado {
+            var s = "Conversor em repouso profundo · aperte o botão dele para acordar"
+            if let u = conv.ultimoPacote { s += " · dados de \(u.formatted(date: .omitted, time: .shortened))" }
+            return s
+        }
         var s = conv.conexao.rotulo
         if conv.conexao == .conectado, let t = conv.tel {
             if t.modoSWD { s += " · modo SWD (sem dados do U2)" }

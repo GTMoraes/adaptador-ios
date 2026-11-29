@@ -82,6 +82,8 @@ final class Conversor: NSObject, ObservableObject {
     @Published private(set) var ultimoPacote: Date?
     @Published private(set) var historico: [Amostra] = []
     @Published private(set) var pacotes = 0
+    /// O ESP32 avisou que entrou em sono profundo (nada carregando nem saindo).
+    @Published private(set) var dormindo = false
     @Published var erro: String?
 
     @Published private(set) var teste: TesteCapacidade?
@@ -312,6 +314,10 @@ final class Conversor: NSObject, ObservableObject {
         tel = t
         ultimoPacote = Date()
         pacotes += 1
+        if t.vaiDormir != dormindo {
+            dormindo = t.vaiDormir
+            if dormindo { ativ.conversorDormiu() }
+        }
         if t.seq != ultimoSeq, t.dadosFrescos {
             ultimoSeq = t.seq
             historico.append(Amostra(t: Date(), pBat: t.descarregando || t.carregando ? t.pBat : 0,
@@ -374,7 +380,7 @@ final class Conversor: NSObject, ObservableObject {
 
     /// Conexão caiu no meio de algo: avisa se não voltar em 1 minuto.
     private func agendaAvisoDeConexao() {
-        guard prefsAlertas.conexaoPerdida else { return }
+        guard prefsAlertas.conexaoPerdida, !dormindo else { return }
         let ocupado = motor.estadoFirme == .saindo || motor.estadoFirme == .carregando || teste != nil
         guard ocupado else { return }
         let oQue: String

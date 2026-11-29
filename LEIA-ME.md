@@ -40,6 +40,10 @@ SwiftUI + CoreBluetooth + Swift Charts, sem dependências. iOS 17 ou mais novo, 
   - modo SWD (para gravar o U2 com o Pico);
   - build instalada.
 
+Com tudo parado, o ESP32 entra em sono profundo (firmware v4). O app mostra "repouso profundo" com os últimos números,
+encerra a Live Activity e não avisa de conexão perdida. Ele acorda quando o conversor acorda (botão, aparelho ou
+carregador), e o app reconecta sozinho.
+
 Funciona com o app em segundo plano (`bluetooth-central`): o teste continua, os avisos chegam e a Live Activity anda
 com o iPhone bloqueado. Fechar o app à força (deslizar para cima no seletor) para tudo isso até abrir de novo.
 
