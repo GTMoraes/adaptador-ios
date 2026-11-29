@@ -1,0 +1,17 @@
+# gerados no build (GitHub Actions)
+Adaptador.xcodeproj/
+build/
+build-tf/
+Payload/
+*.ipa
+*.log
+.DS_Store
+# a ponte grava o workflow aqui; ele vai para .github/workflows (ver LEIA-ME.md)
+PARA-A-PASTA-*/
+# nunca no repositório público
+*.p8
+*.p12
+*.mobileprovision
+.env
+.env.*
+assinatura/

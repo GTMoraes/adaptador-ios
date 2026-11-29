@@ -1,0 +1,186 @@
+# Vai em .github/workflows/build-ipa.yml (a ponte não grava dentro de .github; mova com Move-Item, ver LEIA-ME.md)
+name: Gerar e enviar ao TestFlight
+
+on:
+  push:
+    paths-ignore:
+      - '**/*.md'
+      - 'ferramentas/**'
+  workflow_dispatch:
+
+concurrency:
+  group: build-ipa
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  ipa:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Escolher o Xcode mais novo
+        run: |
+          ls -d /Applications/Xcode*.app
+          XC=$(ls -d /Applications/Xcode_*.app | grep -vi beta | sort -V | tail -1)
+          sudo xcode-select -s "$XC"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Conferir quais .swift entram no build
+        # O XcodeGen compila SO as pastas listadas no project.yml: Sources/ (app),
+        # Atividade/ (Live Activity) e Compartilhado/ (os dois). Um .swift em qualquer outra
+        # pasta e ignorado em silencio e o build sai verde com o codigo velho (ja aconteceu no Ventilador).
+        run: |
+          set -euo pipefail
+          echo "=== commit: $(git rev-parse --short HEAD) - $(git log -1 --format='%cd %s' --date=iso)"
+          for f in Sources/*.swift Atividade/*.swift Compartilhado/*.swift; do
+            printf "  %-40s %7s bytes  md5 %s\n" "$f" "$(wc -c < "$f" | tr -d ' ')" "$(md5 -q "$f" | cut -c1-8)"
+          done
+          FORA="$(find . -name '*.swift' -not -path './Sources/*' -not -path './Atividade/*' -not -path './Compartilhado/*' -not -path './build*' -not -path './.git/*')"
+          if [ -n "$FORA" ]; then
+            echo "!!! .swift FORA das pastas do build (o build ignora):"
+            echo "$FORA"
+            exit 1
+          fi
+
+      - name: Conferir que toda caracteristica BLE e descoberta
+        # UUID declarado mas fora do discoverCharacteristics fica nil para sempre, e o build passa.
+        run: |
+          python3 - <<'PY'
+          import re, sys, pathlib
+          s = pathlib.Path("Sources/Conversor.swift").read_text()
+          uuids = set(re.findall(r"private let (\w+UUID)\s*=\s*CBUUID", s)) - {"svcUUID"}
+          m = re.search(r"discoverCharacteristics\(\[([^\]]*)\]", s)
+          if not m:
+              sys.exit("!!! discoverCharacteristics nao encontrado")
+          listed = {x.strip() for x in m.group(1).split(",")}
+          faltando = sorted(uuids - listed)
+          print("declaradas:", sorted(uuids), "| descobertas:", sorted(listed))
+          if faltando:
+              sys.exit(f"!!! declaradas mas NAO descobertas: {faltando}")
+          PY
+
+      - name: Carimbar a versao no app
+        # O app mostra este carimbo no rodape do Painel e em Ajustes > Sobre.
+        run: |
+          set -euo pipefail
+          QUANDO="$(TZ=America/Recife date '+%d/%m %H:%M')"
+          cat > Sources/BuildInfo.swift <<EOF
+          // Gerado pelo workflow a cada build - nao edite.
+          enum BuildInfo {
+              static let commit = "${GITHUB_SHA::7}"
+              static let date   = "$QUANDO"
+              static let run    = "${GITHUB_RUN_NUMBER}"
+          }
+          EOF
+          cat Sources/BuildInfo.swift
+
+      - name: Gerar o projeto (XcodeGen)
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Compilar
+        run: |
+          set -o pipefail
+          xcodebuild -project Adaptador.xcodeproj -scheme Adaptador \
+            -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee xcodebuild.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
+          grep -q "BUILD SUCCEEDED" xcodebuild.log
+
+      - name: Conferir o icone e a Live Activity no bundle
+        run: |
+          python3 - <<'PY'
+          import plistlib, pathlib, sys
+          app = pathlib.Path("build/Build/Products/Release-iphoneos/Adaptador.app")
+          d = plistlib.loads((app / "Info.plist").read_bytes())
+          prim = d.get("CFBundleIcons", {}).get("CFBundlePrimaryIcon", {})
+          print("OK  icone no Info.plist:" if prim.get("CFBundleIconFiles") else "!!! Info.plist SEM CFBundleIcons:", prim)
+          ext = app / "PlugIns" / "AdaptadorAtividade.appex" / "Info.plist"
+          if not ext.exists():
+              sys.exit("!!! a extensao da Live Activity NAO esta em PlugIns/")
+          e = plistlib.loads(ext.read_bytes())
+          print("OK  extensao:", e.get("CFBundleIdentifier"), e.get("NSExtension"))
+          if not d.get("NSSupportsLiveActivities"):
+              sys.exit("!!! falta NSSupportsLiveActivities no Info.plist do app")
+          PY
+
+      # TestFlight: precisa dos 4 segredos do repositorio (Settings > Secrets and variables > Actions):
+      #   ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8 (o texto do .p8 da chave da API do App Store Connect, funcao Admin)
+      #   e APPLE_TEAM_ID. Assinatura gerenciada pela Apple (cloud signing): nenhum certificado no runner.
+      #   O numero da build e o numero desta execucao do Actions (sempre maior que o anterior).
+      - name: Enviar ao TestFlight
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          BUILD: ${{ github.run_number }}
+        run: |
+          if [ -z "$ASC_KEY_ID" ] || [ -z "$ASC_ISSUER_ID" ] || [ -z "$ASC_KEY_P8" ] || [ -z "$APPLE_TEAM_ID" ]; then
+            echo "Sem os segredos do App Store Connect: pulei o TestFlight."
+            echo "### TestFlight pulado: faltam os 4 segredos (ver LEIA-ME.md)" >> $GITHUB_STEP_SUMMARY
+            exit 0
+          fi
+          set -o pipefail
+          K="$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
+          printf '%s\n' "$ASC_KEY_P8" > "$K"
+          AUTH=(-allowProvisioningUpdates -authenticationKeyPath "$K" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
+          xcodebuild -project Adaptador.xcodeproj -scheme Adaptador -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' -derivedDataPath build-tf -archivePath build-tf/Adaptador.xcarchive \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CURRENT_PROJECT_VERSION="$BUILD" \
+            archive 2>&1 | tee archive.log | grep -E "error:|ARCHIVE (SUCCEEDED|FAILED)" || true
+          grep -q "ARCHIVE SUCCEEDED" archive.log
+          APP=build-tf/Adaptador.xcarchive/Products/Applications/Adaptador.app
+          # de dentro para fora: a extensao primeiro, depois o app (o export re-assina tudo na nuvem)
+          for X in "$APP"/PlugIns/*.appex; do
+            [ -d "$X" ] && { echo "assinando $X"; codesign --force --sign - "$X"; }
+          done
+          codesign --force --sign - "$APP"
+          cat > "$RUNNER_TEMP/export.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>$APPLE_TEAM_ID</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>testFlightInternalTestingOnly</key><true/>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+            <key>uploadSymbols</key><false/>
+          </dict></plist>
+          EOF
+          xcodebuild -exportArchive -archivePath build-tf/Adaptador.xcarchive -exportPath build-tf/export \
+            -exportOptionsPlist "$RUNNER_TEMP/export.plist" "${AUTH[@]}" 2>&1 | tee export.log
+          grep -qE "EXPORT SUCCEEDED|Upload succeeded|Uploaded" export.log
+          rm -f "$K"
+          {
+            echo "### TestFlight"
+            echo "Build $BUILD (commit ${GITHUB_SHA::7}) enviada. Em ~10 a 20 min aparece no app TestFlight do iPhone."
+            echo "No app, o rodape do Painel mostra: build $BUILD · ${GITHUB_SHA::7}."
+          } >> $GITHUB_STEP_SUMMARY
+
+      - name: Resumo dos erros (se falhar)
+        if: failure()
+        run: |
+          grep -n "error:" xcodebuild.log | head -80 || true
+          [ -f archive.log ] && grep -n "error:" archive.log | head -40 || true
+          [ -f export.log ] && grep -niE "error|failed|ITMS-" export.log | head -60 || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs
+          path: |
+            xcodebuild.log
+            archive.log
+            export.log
+          if-no-files-found: ignore

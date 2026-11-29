@@ -1,0 +1,155 @@
+import Foundation
+import SwiftUI
+
+/// Um pacote do ESP32 (característica a1d50002), v1: 58 bytes, little-endian.
+/// O layout é o do FASE2.md e do firmware fase2-telemetria.ino.
+struct Telemetria: Equatable {
+    var flags: UInt8 = 0
+    var seq: Int = 0
+    var vbat: Double = 0        // V
+    var ibat: Double = 0        // A (módulo; o sentido vem dos flags)
+    var vsys: Double = 0        // V, porta USB-C
+    var isys: Double = 0        // A, porta USB-C
+    var pUsbc: Double = 0       // W, porta USB-C
+    var s31: UInt8 = 0
+    var s32: UInt8 = 0
+    var s33: UInt8 = 0
+    var s34: UInt8 = 0
+    var soc: Double = 0         // %
+    var pctOriginal: Int = 0    // % que o firmware original mostraria
+    var link: UInt8 = 0
+    var eSaiuBat: Double = 0    // Wh, desde que a bateria foi encaixada (ou desde o "zerar")
+    var eEntrouBat: Double = 0
+    var eSaiuC: Double = 0
+    var eEntrouC: Double = 0
+    var mahSaiu: Double = 0
+    var mahEntrou: Double = 0
+    var uptimeU2: Int = 0       // s
+    var vadc: Double = 0        // V, medida pelo próprio U2
+    var idadeMs: Int = 0
+
+    var acordado: Bool      { flags & 0x01 != 0 }
+    var telaLigada: Bool    { flags & 0x02 != 0 }
+    var ventoinha: Bool     { flags & 0x04 != 0 }
+    var luzDeFundo: Bool    { flags & 0x10 != 0 }
+    var socValida: Bool     { flags & 0x20 != 0 }
+    var descarregando: Bool { flags & 0x40 != 0 }
+    var carregando: Bool    { flags & 0x80 != 0 }
+    var cargaCompleta: Bool { carregando && (s31 & 0x10) != 0 }
+    var dadosFrescos: Bool  { link & 0x01 != 0 }
+    var modoSWD: Bool       { link & 0x02 != 0 }
+
+    /// Potência na bateria (W).
+    var pBat: Double { vbat * ibat }
+
+    /// Eficiência da conversão: saindo = USB-C / bateria; carregando = bateria / USB-C.
+    /// Só com potência suficiente para a conta fazer sentido.
+    var eficiencia: Double? {
+        if descarregando, pBat > 3, pUsbc > 1 { return min(pUsbc / pBat, 1.0) }
+        if carregando, pUsbc > 3, pBat > 1 { return min(pBat / pUsbc, 1.0) }
+        return nil
+    }
+
+    var estado: EstadoConversor {
+        if carregando { return .carregando }
+        if descarregando { return .saindo }
+        if acordado { return .parado }
+        return .dormindo
+    }
+
+    static let tamanho = 58
+
+    static func parse(_ dado: Data) -> Telemetria? {
+        let b = [UInt8](dado)
+        guard b.count >= tamanho, b[0] == 1 else { return nil }
+        func u16(_ i: Int) -> Int { Int(b[i]) | (Int(b[i + 1]) << 8) }
+        func i16(_ i: Int) -> Int { Int(Int16(bitPattern: UInt16(b[i]) | (UInt16(b[i + 1]) << 8))) }
+        func u32(_ i: Int) -> Int {
+            Int(b[i]) | (Int(b[i + 1]) << 8) | (Int(b[i + 2]) << 16) | (Int(b[i + 3]) << 24)
+        }
+        var t = Telemetria()
+        t.flags = b[1]
+        t.seq = u16(2)
+        t.vbat = Double(u16(4)) / 1000
+        t.ibat = abs(Double(i16(6))) / 1000
+        t.vsys = Double(u16(8)) / 1000
+        t.isys = abs(Double(i16(10))) / 1000
+        t.pUsbc = Double(u16(12)) / 100
+        t.s31 = b[14]; t.s32 = b[15]; t.s33 = b[16]; t.s34 = b[17]
+        // bytes 18-19: temperatura (descartada: o "NTC" desta placa é um resistor fixo)
+        t.soc = Double(u16(20)) / 10
+        t.pctOriginal = Int(b[22])
+        t.link = b[23]
+        t.eSaiuBat = Double(u32(24)) / 1000
+        t.eEntrouBat = Double(u32(28)) / 1000
+        t.eSaiuC = Double(u32(32)) / 1000
+        t.eEntrouC = Double(u32(36)) / 1000
+        t.mahSaiu = Double(u32(40))
+        t.mahEntrou = Double(u32(44))
+        t.uptimeU2 = u32(48)
+        t.vadc = Double(u16(52)) / 1000
+        t.idadeMs = u16(56)
+        return t
+    }
+}
+
+enum EstadoConversor {
+    case carregando, saindo, parado, dormindo
+
+    var rotulo: String {
+        switch self {
+        case .carregando: return "Carregando a bateria"
+        case .saindo:     return "Alimentando"
+        case .parado:     return "Parado"
+        case .dormindo:   return "Em repouso"
+        }
+    }
+    var icone: String {
+        switch self {
+        case .carregando: return "bolt.fill"
+        case .saindo:     return "arrow.up.forward.circle.fill"
+        case .parado:     return "pause.circle.fill"
+        case .dormindo:   return "moon.zzz.fill"
+        }
+    }
+    var cor: Color {
+        switch self {
+        case .carregando: return .green
+        case .saindo:     return .orange
+        case .parado:     return .gray
+        case .dormindo:   return .indigo
+        }
+    }
+}
+
+/// Um ponto do gráfico.
+struct Amostra: Identifiable {
+    let id = UUID()
+    let t: Date
+    let pBat: Double
+    let pUsbc: Double
+    let soc: Double
+    let vbat: Double
+}
+
+// MARK: - Formatação (vírgula decimal)
+
+enum Fmt {
+    static func n(_ v: Double, _ casas: Int) -> String {
+        String(format: "%.\(casas)f", v).replacingOccurrences(of: ".", with: ",")
+    }
+    static func v(_ x: Double) -> String { n(x, 2) + " V" }
+    static func a(_ x: Double) -> String { n(x, 2) + " A" }
+    static func w(_ x: Double) -> String { n(x, x >= 100 ? 0 : 1) + " W" }
+    static func wh(_ x: Double) -> String { n(x, x >= 100 ? 0 : (x >= 10 ? 1 : 2)) + " Wh" }
+    static func mah(_ x: Double) -> String { String(Int(x.rounded())) + " mAh" }
+    static func pct(_ x: Double) -> String { n(x, 0) + "%" }
+
+    static func duracao(_ s: TimeInterval) -> String {
+        let total = Int(max(0, s))
+        let h = total / 3600, m = (total % 3600) / 60, seg = total % 60
+        if h > 0 { return "\(h)h \(String(format: "%02d", m))min" }
+        if m > 0 { return "\(m)min \(String(format: "%02d", seg))s" }
+        return "\(seg)s"
+    }
+}

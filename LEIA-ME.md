@@ -1,0 +1,142 @@
+# App "Adaptador" (iPhone)
+
+Mostra a bateria DeWalt e o conversor USB-C em tempo real, pelo Bluetooth do ESP32 (Fase 2).
+SwiftUI + CoreBluetooth + Swift Charts, sem dependências. iOS 17 ou mais novo, só iPhone.
+
+- **Painel:**
+  - porcentagem e estado (carregando, alimentando, parado, em repouso);
+  - energia restante e tempo estimado;
+  - tensão, corrente e potência da bateria e da USB-C;
+  - eficiência e perda;
+  - gráfico de potência e de carga (5, 15 ou 60 min);
+  - energia e mAh desde que a bateria foi encaixada;
+  - detalhes técnicos.
+- **Capacidade:** teste de capacidade, da bateria cheia até o conversor desligar.
+  - Soma a energia que sai da bateria e guarda o resultado (Wh, mAh, % da nominal, duração, potência média).
+  - Termina sozinho quando a bateria acaba, mesmo se ela cortar e levar o ESP32 junto: 2 min sem dados com a tensão abaixo de 17 V.
+  - O progresso fica salvo a cada segundo. Se o app fechar, ele continua de onde parou.
+  - Um resultado pode virar a capacidade usada nas estimativas do Painel.
+- **Avisos** (Ajustes › Avisos; cada um liga e desliga):
+  - alimentando outro aparelho: meia bateria (50%), bateria fraca (20%, ajustável), quase no fim (10%),
+    "faltam N min" (15, ajustável), o aparelho passou a puxar menos (abaixo de 60% do pico por 30 s),
+    o aparelho parece quase carregado (abaixo de 25% do pico e de 4 W por 1 min);
+  - carregando a bateria: acima de 95%, cheia, carregador lento (menos de 18 W por 1 min), queda de velocidade
+    (só abaixo de 90%, porque perto de cheia a carga diminui de propósito);
+  - começo e fim: parou de alimentar (com Wh entregues e duração; vira "bateria esgotada" se a tensão caiu),
+    a bateria parou de carregar antes de encher, e (desligado por padrão) começou a alimentar ou a carregar;
+  - conexão: sem sinal do conversor por 1 minuto, se ele estava ocupado ou num teste;
+  - um estado só vale depois de 4 s seguidos (a negociação do PD não vira aviso), e cada aviso de nível só volta a
+    valer depois de a bateria sair da faixa com folga. Ao abrir o app, o que já passou do limite não avisa.
+- **Live Activity** (tela de bloqueio e Dynamic Island), no estilo do ChargeSpeed:
+  - potência na USB-C, % da bateria, potência na bateria, tensão e corrente, eficiência, energia da sessão;
+  - hora em que a bateria acaba (alimentando) ou enche (carregando), com contagem regressiva feita pelo próprio iOS;
+  - começa sozinha ao abrir o app com o conversor alimentando ou carregando (ou pelo botão no Painel e em Ajustes);
+  - encerra depois de 10 min parado (ajustável) ou 10 min sem conexão; renovada ao abrir o app depois de 7 h.
+- **Ajustes:**
+  - capacidade nominal;
+  - acender, apagar e alternar a tela do conversor;
+  - zerar contadores e marcar bateria cheia;
+  - avisos e Live Activity;
+  - modo SWD (para gravar o U2 com o Pico);
+  - build instalada.
+
+Funciona com o app em segundo plano (`bluetooth-central`): o teste continua, os avisos chegam e a Live Activity anda
+com o iPhone bloqueado. Fechar o app à força (deslizar para cima no seletor) para tudo isso até abrir de novo.
+
+## Estrutura
+
+```
+app-ios/                          ← esta pasta é o repositório
+├── project.yml                   XcodeGen: gera o .xcodeproj no GitHub Actions
+├── Sources/                      o app
+│   ├── AdaptadorApp.swift        entrada, abas e peças de tela
+│   ├── Telemetria.swift          pacote BLE de 58 bytes, estados, formatação
+│   ├── Conversor.swift           Bluetooth, histórico, estimativas, teste de capacidade, envio dos avisos
+│   ├── Alertas.swift             regras dos avisos (o que vira notificação e quando)
+│   ├── AtividadeAoVivo.swift     cria, atualiza e encerra a Live Activity
+│   ├── PainelView.swift
+│   ├── CapacidadeView.swift
+│   ├── AjustesView.swift
+│   ├── AlertasView.swift         Ajustes › Avisos
+│   ├── BuildInfo.swift           reescrito pelo workflow (build e commit no rodapé)
+│   └── Assets.xcassets           ícone (desenho original, gerado por ferramentas/icone.py)
+├── Atividade/                    extensão da Live Activity (tela de bloqueio e Dynamic Island)
+│   └── AdaptadorAtividade.swift
+├── Compartilhado/                entra nos dois alvos
+│   └── AtividadeAtributos.swift  o que o app manda para a Live Activity
+├── PARA-A-PASTA-.github-workflows/build-ipa.yml   → vai para .github/workflows/
+├── .gitignore, .gitattributes
+└── ferramentas/icone.py
+```
+
+O caminho é o do NFSU2 (Manual de builds, seção 9): app nativo em Swift, subida **por git** e TestFlight com a
+**assinatura gerenciada pela Apple**.
+
+## Uma vez só
+
+### Apple (você faz; são os passos da seção 9.3 do manual)
+
+1. developer.apple.com › Identifiers › **+** › App IDs › App: dois App IDs explícitos, **sem marcar nenhuma capability**
+   (notificação local e Live Activity não precisam):
+   - `com.gtm.adaptador`, descrição "Adaptador";
+   - `com.gtm.adaptador.atividade`, descrição "Adaptador Live Activity" (a extensão; vai dentro do app).
+2. App Store Connect › Apps › **+** › New App: o mesmo bundle ID, um SKU qualquer e um nome que não exista na loja
+   (ex.: "Adaptador USB-C GTM"). Esse nome não aparece no iPhone; lá aparece "Adaptador".
+3. A chave da API do App Store Connect (Team Key, função Admin) é da equipe, não do app. **Pode usar a mesma do NFSU2.**
+4. TestFlight › Test Information: descrição e e-mail de feedback. TestFlight › Internal Testing › **+**: grupo com você,
+   distribuição automática.
+
+### GitHub
+
+1. Crie o repositório **público** e vazio `GTMoraes/adaptador-ios`. Público tem minutos de macOS ilimitados, e não há
+   segredo nenhum no código.
+2. Settings › Secrets and variables › Actions: os mesmos quatro segredos do repositório do NFSU2:
+   `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8` (o texto do `.p8`, com BEGIN/END) e `APPLE_TEAM_ID`.
+   Sem eles, o build compila mas pula o TestFlight.
+3. No PowerShell:
+
+```powershell
+cd C:\claudin\gtm\2026\random\adaptador-usbc-dewalt\app-ios
+New-Item -ItemType Directory -Force .github\workflows | Out-Null
+Move-Item -Force PARA-A-PASTA-.github-workflows\build-ipa.yml .github\workflows\build-ipa.yml
+Remove-Item PARA-A-PASTA-.github-workflows
+git init -b main
+git add .
+git status            # confira: nada de .p8, .env, build ou .xcodeproj
+git commit -m "Primeira versão do app"
+git remote add origin https://github.com/GTMoraes/adaptador-ios.git
+git push -u origin main
+```
+
+O push dispara o workflow **Gerar e enviar ao TestFlight**. Ele leva uns 10 min. A build aparece no app TestFlight do
+iPhone uns 10 a 20 min depois. O rodapé do Painel mostra `build N · commit`: se não bater com o do Actions, a
+build instalada não é a nova.
+
+## Dia a dia
+
+Eu gravo os arquivos nesta pasta (conferidos por hash) e você roda:
+
+```powershell
+git add -A
+git commit -m "<o que mudou>"
+git push
+```
+
+Mudança só em `.md` ou em `ferramentas/` não dispara build. O botão **Run workflow** do Actions faz uma build sob
+demanda, por exemplo para renovar os 90 dias do TestFlight.
+
+## Protocolo (resumo; detalhes em ../esp32/FASE2.md)
+
+- Serviço `a1d50001-7c3e-4b8a-9d2f-5e6c0b4a3d21`, anunciado como `DW-USBC`.
+- `a1d50002`: read + notify, 1 vez por segundo, pacote binário v1 de 58 bytes.
+- `a1d50003`: write, 1 byte.
+  - `01` alterna a tela, `02` acende, `03` apaga;
+  - `04` zera a energia, `05` marca bateria cheia;
+  - `10` liga o modo SWD, `11` desliga.
+
+A temperatura do pacote é ignorada: o "NTC" desta placa é um resistor fixo de 10 kΩ (leitura constante a 85 W).
+
+## Se der erro no build
+
+O passo **Resumo dos erros** do Actions lista as linhas `error:` do Xcode e, no envio, as `ITMS-`. Me mande esse
+trecho. Não há compilador Swift no meu ambiente: o Actions é o primeiro a compilar.

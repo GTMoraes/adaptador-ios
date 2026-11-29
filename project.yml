@@ -1,0 +1,86 @@
+name: Adaptador
+options:
+  bundleIdPrefix: com.gtm
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    TARGETED_DEVICE_FAMILY: "1"
+    CODE_SIGNING_ALLOWED: "NO"
+    CODE_SIGNING_REQUIRED: "NO"
+    CODE_SIGN_IDENTITY: ""
+    DEVELOPMENT_TEAM: ""
+    ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+
+targets:
+  Adaptador:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+      - path: Compartilhado
+    dependencies:
+      # a Live Activity (tela de bloqueio e Dynamic Island) vai dentro do app, em PlugIns/
+      - target: AdaptadorAtividade
+        embed: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.gtm.adaptador
+        PRODUCT_NAME: Adaptador
+        # só iPhone: o XcodeGen põe "1,2" no alvo por padrão, e o App Store Connect
+        # recusa um app de iPad sem as quatro orientações (ITMS-90474)
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: Sources/Info.plist
+      properties:
+        CFBundleDisplayName: Adaptador
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+        UIUserInterfaceStyle: Dark
+        UIApplicationSupportsIndirectInputEvents: true
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        # só a criptografia padrão: o TestFlight não pergunta de exportação a cada build
+        ITSAppUsesNonExemptEncryption: false
+        # recebe a telemetria com o app em segundo plano (teste de capacidade, aviso de carga completa)
+        UIBackgroundModes:
+          - bluetooth-central
+        NSSupportsLiveActivities: true
+        NSSupportsLiveActivitiesFrequentUpdates: true
+        NSBluetoothAlwaysUsageDescription: >-
+          O app usa Bluetooth para ler a bateria e o conversor direto do ESP32,
+          sem rede e sem internet.
+    scheme: {}
+
+  # Extensão da Live Activity. Precisa do seu próprio App ID no developer.apple.com:
+  # com.gtm.adaptador.atividade (sem nenhuma capability).
+  AdaptadorAtividade:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Atividade
+      - path: Compartilhado
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.gtm.adaptador.atividade
+        PRODUCT_NAME: AdaptadorAtividade
+        TARGETED_DEVICE_FAMILY: "1"
+        SKIP_INSTALL: "YES"
+    info:
+      path: Atividade/Info.plist
+      properties:
+        CFBundleDisplayName: Adaptador
+        # mesma versão e build do app (o App Store Connect recusa se forem diferentes)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
