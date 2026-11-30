@@ -305,7 +305,7 @@ final class AtividadeAoVivo: ObservableObject {
         let agora = Date()
         if !forcar, let u = ultimoEstado {
             let mudou = s.estado != u.estado || Int(s.soc) != Int(u.soc) || s.fim != u.fim
-                || s.cheia != u.cheia
+                || s.cheia != u.cheia || s.ventoinha != u.ventoinha
             let andou = abs(s.pUsbc - u.pUsbc) >= 0.5
             let espera = agora.timeIntervalSince(ultimoEnvio)
             guard mudou || (andou && espera >= Self.intervaloMinimo) || espera >= Self.pulsacao else { return }

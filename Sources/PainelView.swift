@@ -92,7 +92,7 @@ struct PainelView: View {
 
     private func selos(_ t: Telemetria) -> some View {
         HStack(spacing: 8) {
-            // a ventoinha foi retirada do adaptador (29/11): o U2 ainda liga a saída, mas não há nada nela
+            if t.ventoinha { Selo(texto: "Ventoinha", icone: "fanblades.fill", cor: .cyan) }
             Selo(texto: t.telaLigada ? "Tela acesa" : "Tela apagada",
                  icone: t.telaLigada ? "display" : "display.trianglebadge.exclamationmark",
                  cor: t.telaLigada ? .yellow : .gray)

@@ -26,6 +26,8 @@ enum Comando: UInt8 {
     case apagarTela   = 0x03
     case zerarEnergia = 0x04
     case bateriaCheia = 0x05
+    case reiniciarU2  = 0x06   // pulso no NRST do U2 (a telinha)
+    case modoAtualizacao = 0x20 // o ESP32 reinicia com Wi-Fi próprio por 5 min (sem Bluetooth)
     case modoSWDLiga  = 0x10
     case modoSWDDesl  = 0x11
 }
@@ -84,6 +86,9 @@ final class Conversor: NSObject, ObservableObject {
     @Published private(set) var pacotes = 0
     /// O ESP32 avisou que entrou em sono profundo (nada carregando nem saindo).
     @Published private(set) var dormindo = false
+    /// Até quando o ESP32 fica no modo atualização (Wi-Fi), depois do pedido pelo app.
+    @Published private(set) var atualizandoAte: Date?
+    var atualizando: Bool { (atualizandoAte ?? .distantPast) > Date() }
     @Published var erro: String?
 
     @Published private(set) var teste: TesteCapacidade?
@@ -177,6 +182,18 @@ final class Conversor: NSObject, ObservableObject {
             return
         }
         p.writeValue(Data([c.rawValue]), for: ch, type: .withResponse)
+    }
+
+    /// Pede o modo atualização: o ESP32 reinicia e abre a rede "DW-USBC-OTA" por 5 min.
+    /// O PC manda o firmware com o 7-atualizar-sem-fio.bat. Sem aviso de conexão perdida nesse tempo.
+    func pedirAtualizacao() {
+        guard peripheral != nil, cmdChar != nil else {
+            erro = "Sem conexão com o conversor."
+            return
+        }
+        atualizandoAte = Date().addingTimeInterval(5 * 60 + 30)
+        cancelaAvisoDeConexao()
+        enviar(.modoAtualizacao)
     }
 
     // MARK: Estimativas
@@ -325,6 +342,8 @@ final class Conversor: NSObject, ObservableObject {
         tel = t
         ultimoPacote = Date()
         pacotes += 1
+        // voltou do modo atualização (pacote chegando 20 s ou mais depois do pedido)
+        if let a = atualizandoAte, Date() > a.addingTimeInterval(-(5 * 60 + 30) + 20) { atualizandoAte = nil }
         if t.vaiDormir != dormindo {
             dormindo = t.vaiDormir
             if dormindo { ativ.conversorDormiu() }
@@ -399,7 +418,7 @@ final class Conversor: NSObject, ObservableObject {
 
     /// Conexão caiu no meio de algo: avisa se não voltar em 1 minuto.
     private func agendaAvisoDeConexao() {
-        guard prefsAlertas.conexaoPerdida, !dormindo else { return }
+        guard prefsAlertas.conexaoPerdida, !dormindo, !atualizando else { return }
         let ocupado = motor.estadoFirme == .saindo || motor.estadoFirme == .carregando || teste != nil
         guard ocupado else { return }
         let oQue: String

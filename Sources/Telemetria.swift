@@ -27,6 +27,23 @@ struct Telemetria: Equatable {
     var uptimeU2: Int = 0       // s
     var vadc: Double = 0        // V, medida pelo próprio U2
     var idadeMs: Int = 0
+    /// Vezes que o ESP32 reiniciou o U2 (firmware v5). nil = ESP32 antigo.
+    var u2Reinicios: Int? = nil
+    /// Motivo do último reset do U2 e reinícios quentes (U2 v3.2 + ESP32 v5). nil = sem a informação.
+    var u2Partida: Int? = nil
+    /// Reinícios do U2 sem perder a % e os contadores (watchdog, pino ou comando).
+    var u2ReiniciosQuentes: Int? { u2Partida.map { $0 >> 8 } }
+    /// Texto do motivo do último reset do U2.
+    var u2MotivoReset: String? {
+        guard let p = u2Partida else { return nil }
+        let f = p & 0xFF
+        if f & 0x20 != 0 { return "watchdog (travou e voltou sozinho)" }
+        if f & 0x10 != 0 { return "comando de reinício ou gravação" }
+        if f & 0x08 != 0 { return "bateria encaixada" }
+        if f & 0x04 != 0 { return "pino de reset" }
+        if f & 0x02 != 0 { return "option bytes" }
+        return "desconhecido"
+    }
 
     var acordado: Bool      { flags & 0x01 != 0 }
     var telaLigada: Bool    { flags & 0x02 != 0 }
@@ -47,6 +64,8 @@ struct Telemetria: Equatable {
 
     /// Último pacote antes do sono profundo do ESP32 (tudo parado).
     var vaiDormir: Bool     { link & 0x04 != 0 }
+    /// O ESP32 reiniciou o U2 (a telinha) no último minuto, porque ele parou de responder.
+    var u2ReiniciadoAgora: Bool { link & 0x08 != 0 }
 
     /// Potência na bateria (W).
     var pBat: Double { vbat * ibat }
@@ -85,7 +104,14 @@ struct Telemetria: Equatable {
         t.isys = abs(Double(i16(10))) / 1000
         t.pUsbc = Double(u16(12)) / 100
         t.s31 = b[14]; t.s32 = b[15]; t.s33 = b[16]; t.s34 = b[17]
-        // bytes 18-19: temperatura (descartada: o "NTC" desta placa é um resistor fixo)
+        // bytes 18-19 e 54-55: até a v4 do ESP32, temperatura e tensão do NTC (o "NTC" é um
+        // resistor fixo). Na v5 (bit 4 do link): reinícios do U2 feitos pelo ESP32 e motivo do
+        // último reset do U2 (0xFFFF = U2 v3.1, sem a informação).
+        if b[23] & 0x10 != 0 {
+            t.u2Reinicios = u16(18)
+            let p = u16(54)
+            t.u2Partida = p == 0xFFFF ? nil : p
+        }
         t.soc = Double(u16(20)) / 10
         t.pctOriginal = Int(b[22])
         t.link = b[23]

@@ -37,11 +37,12 @@ SwiftUI + CoreBluetooth + Swift Charts, sem dependências. iOS 17 ou mais novo, 
     já dormindo; 10 min sem conexão também encerra; renovada ao abrir o app depois de 7 h.
 - **Ajustes:**
   - capacidade nominal;
-  - acender, apagar e alternar a tela do conversor;
+  - acender, apagar e alternar a tela do conversor; reiniciar a telinha se ela travar;
   - zerar contadores e marcar bateria cheia;
   - avisos e Live Activity;
   - modo SWD (para gravar o U2 com o Pico);
-  - build instalada.
+  - atualizar o ESP32 por Wi-Fi (abre a rede DW-USBC-OTA por 5 min; sem aviso de conexão perdida nesse tempo);
+  - build instalada, reinícios da telinha e o motivo do último (ESP32 v5 + U2 v3.2).
 
 Com tudo parado, o ESP32 entra em sono profundo (firmware v4). O app mostra "repouso profundo" com os últimos números,
 encerra a Live Activity e não avisa de conexão perdida. Ele acorda quando o conversor acorda (botão, aparelho ou
@@ -138,8 +139,10 @@ demanda, por exemplo para renovar os 90 dias do TestFlight.
 - `a1d50002`: read + notify, 1 vez por segundo, pacote binário v1 de 58 bytes.
 - `a1d50003`: write, 1 byte.
   - `01` alterna a tela, `02` acende, `03` apaga;
-  - `04` zera a energia, `05` marca bateria cheia;
-  - `10` liga o modo SWD, `11` desliga.
+  - `04` zera a energia, `05` marca bateria cheia, `06` reinicia a telinha (U2);
+  - `10` liga o modo SWD, `11` desliga;
+  - `20` modo atualização: o ESP32 reinicia com Wi-Fi próprio por 5 min (o PC manda o firmware com o
+    `7-atualizar-sem-fio.bat`).
 
 A temperatura do pacote é ignorada: o "NTC" desta placa é um resistor fixo de 10 kΩ (leitura constante a 85 W).
 
