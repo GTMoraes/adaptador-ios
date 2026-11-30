@@ -109,35 +109,44 @@ extension Conversor {
     }
 
     /// Pede ao ESP32 a lista de redes que ele vê (só pelo Bluetooth). A resposta chega em recebeuRedes.
-    func procurarRedes() {
-        guard wifiChar != nil else {
-            erro = "Para procurar redes, o adaptador precisa estar na v9 e conectado pelo Bluetooth."
-            return
-        }
-        guard escreveBLE(Data([0x78])) else {
-            erro = "Para procurar redes, fique perto do adaptador (Bluetooth)."
-            return
-        }
+    /// nil = pediu; senão, o motivo de não dar para pedir.
+    @discardableResult
+    func procurarRedes() -> String? {
+        guard bleConectado else { return "A procura é pelo Bluetooth: fique perto do adaptador." }
+        guard tel?.wifi != nil else { return "O ESP32 ainda não tem Wi-Fi. Atualize para a v9." }
+        guard escreveBLE(Data([0x78])) else { return "Não consegui falar com o adaptador agora." }
         redesChegando = []
         procurandoRedes = true
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(25))
             if procurandoRedes { procurandoRedes = false }
         }
+        return nil
+    }
+
+    /// v9: 0 automático, 1 desligado, 2 liga a rede agora (conta como uso; fica pelo tempo escolhido). Só pelo Bluetooth.
+    @discardableResult
+    func wifiManual(_ m: UInt8) -> Bool { escreveBLE(Data([0x79, m])) }
+
+    /// Nome de uma bateria pelo id gravado no histórico (4 bits).
+    func nomeDaBateria(_ p: UInt8) -> String {
+        if p == 0 { return "bateria não registrada" }
+        if let x = perfis.first(where: { $0.id & 0x0F == Int(p) }) { return x.nome }
+        return "bateria \(p)"
     }
 
     func recebeuRedes(_ d: Data) {
         let b = [UInt8](d)
         guard let tipo = b.first else { return }
         switch tipo {
-        case 0x01:
+        case 0x01, 0x10:
             guard b.count >= 7, b.count >= 7 + Int(b[6]) else { return }
             let ssid = String(decoding: b[7..<(7 + Int(b[6]))], as: UTF8.self)
             redesChegando.append(RedeVista(ssid: ssid, rssi: Int(Int8(bitPattern: b[3])), segura: b[4] != 0, canal: Int(b[5])))
-        case 0x02:
+        case 0x02, 0x11:
             redesVistas = redesChegando
             procurandoRedes = false
-        case 0x03:
+        case 0x03, 0x12:
             redesVistas = []
             procurandoRedes = false
             erro = "O adaptador não conseguiu procurar as redes agora. Tente de novo."
@@ -176,6 +185,8 @@ struct WifiView: View {
     @State private var carregou = false
     @State private var aviso: String?
     @State private var mostrarRedes = false
+    @State private var motivoSemProcura: String?
+    @State private var avisoManual: String?
     @State private var nome = ""
     @State private var avisoNome: String?
 
@@ -206,7 +217,7 @@ struct WifiView: View {
         }
         .navigationTitle("Wi-Fi e internet")
         .sheet(isPresented: $mostrarRedes) {
-            RedesVistasView(jaCadastradas: Set(cfg.redes.map(\.ssid))) { rede, senha in
+            RedesVistasView(jaCadastradas: Set(cfg.redes.map(\.ssid)), motivo: $motivoSemProcura) { rede, senha in
                 escolheu(rede, senha: senha)
             }
             .environmentObject(conv)
@@ -247,7 +258,20 @@ struct WifiView: View {
     private var agora: some View {
         Section {
             if let t = conv.tel, t.wifi != nil {
-                Linha(rotulo: "Wi-Fi do adaptador", valor: modoWifi(t))
+                Toggle("Wi-Fi do adaptador ligado", isOn: Binding(
+                    get: { !t.wifiDesligadoApp },
+                    set: { liga in avisoManual = conv.wifiManual(liga ? 0 : 1) ? nil : "Só pelo Bluetooth, perto do adaptador." }))
+                if !t.wifiDesligadoApp && t.wifiModo != 2 {
+                    Button {
+                        avisoManual = conv.wifiManual(2)
+                            ? "Ligando: rede de casa se estiver por perto; senão, a rede própria por \(cfg.apMin == 0 ? 15 : cfg.apMin) min."
+                            : "Só pelo Bluetooth, perto do adaptador."
+                    } label: {
+                        Label("Ligar o Wi-Fi agora", systemImage: "wifi")
+                    }
+                }
+                if let a = avisoManual { Text(a).font(.caption).foregroundStyle(.secondary) }
+                Linha(rotulo: "Wi-Fi do adaptador", valor: t.wifiDesligadoApp ? "desligado por você" : modoWifi(t))
                 if t.wifiModo == 2 {
                     Linha(rotulo: "Sinal", valor: "\(t.wifiRSSI) dBm")
                     if !t.ip.isEmpty { Linha(rotulo: "IP", valor: t.ip) }
@@ -286,12 +310,11 @@ struct WifiView: View {
         Section {
             Toggle("Usar as redes cadastradas", isOn: $cfg.usarRedes)
             Button {
-                conv.procurarRedes()
-                mostrarRedes = conv.procurandoRedes
+                motivoSemProcura = conv.procurarRedes()
+                mostrarRedes = true
             } label: {
                 Label("Procurar redes perto do adaptador", systemImage: "wifi")
             }
-            .disabled(!conv.bleConectado || conv.wifiChar == nil)
             ForEach($cfg.redes) { $r in
                 VStack(alignment: .leading, spacing: 6) {
                     TextField("Nome da rede (SSID)", text: $r.ssid)
@@ -436,6 +459,7 @@ struct RedesVistasView: View {
     @EnvironmentObject var conv: Conversor
     @Environment(\.dismiss) private var fechar
     let jaCadastradas: Set<String>
+    @Binding var motivo: String?
     let aoEscolher: (RedeVista, String) -> Void
     @State private var escolhida: RedeVista?
     @State private var pedirSenha = false
@@ -444,7 +468,9 @@ struct RedesVistasView: View {
     var body: some View {
         NavigationStack {
             List {
-                if conv.procurandoRedes {
+                if let m = motivo {
+                    Text(m).foregroundStyle(.secondary)
+                } else if conv.procurandoRedes {
                     HStack(spacing: 10) {
                         ProgressView()
                         Text("O adaptador está procurando…").foregroundStyle(.secondary)
@@ -475,7 +501,7 @@ struct RedesVistasView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Fechar") { fechar() } }
                 ToolbarItem(placement: .primaryAction) {
-                    Button("Procurar de novo") { conv.procurarRedes() }.disabled(conv.procurandoRedes)
+                    Button("Procurar de novo") { motivo = conv.procurarRedes() }.disabled(conv.procurandoRedes)
                 }
             }
             .alert("Senha de \(escolhida?.ssid ?? "")", isPresented: $pedirSenha) {

@@ -16,6 +16,8 @@ struct Registro: Hashable {
     let soc: UInt8         // 255 = sem
     let flags: UInt8
     let vbat10mV: UInt16
+    /// ESP32 v9: bateria em uso (id do perfil, 4 bits mais altos da tensão; 0 = não registrada).
+    let perfil: UInt8
     let pMaxDW: UInt16     // 0,1 W
     let pCMaxDW: UInt16
 
@@ -62,7 +64,8 @@ struct Registro: Hashable {
         return Registro(seq: seq, seg: u16(4), dur: u16(6), t: u32(8),
                         eBatSai: u16(12), eBatEntra: u16(14), eCSai: u16(16), eCEntra: u16(18),
                         mahSai: b[o + 20], mahEntra: b[o + 21], soc: b[o + 22], flags: b[o + 23],
-                        vbat10mV: u16(24), pMaxDW: u16(26), pCMaxDW: u16(28))
+                        vbat10mV: u16(24) & 0x0FFF, perfil: UInt8(u16(24) >> 12),
+                        pMaxDW: u16(26), pCMaxDW: u16(28))
     }
 }
 
@@ -92,6 +95,8 @@ struct Sessao: Identifiable, Hashable {
     let socInicio: Int?
     let socFim: Int?
     let segundos: Int
+    /// Bateria em uso (id do perfil; 0 = não registrada, antes do ESP32 v9).
+    let perfil: UInt8
     var seg: UInt16 { registros.first?.seg ?? 0 }
     var temData: Bool { inicio != nil }
 }
@@ -122,6 +127,10 @@ final class Historico: ObservableObject {
     @Published private(set) var espMenor: UInt32?
     @Published private(set) var espMaior: UInt32?
     @Published private(set) var conectado = false
+    /// Mostrar só uma bateria (id do perfil; 0 = as não registradas). nil = todas.
+    @Published var filtroPerfil: UInt8? = nil { didSet { if filtroPerfil != oldValue { reconstruir() } } }
+    /// Baterias que aparecem nos registros (0 = registros antigos, sem a bateria).
+    @Published private(set) var perfisVistos: [UInt8] = []
 
     /// Chamado depois de cada sincronização completa (o teste de capacidade soma por aqui).
     var aoAtualizar: (@MainActor () -> Void)?
@@ -312,18 +321,21 @@ final class Historico: ObservableObject {
             let carga = r.eBatEntra > r.eBatSai
             if let u = atual.last {
                 let uCarga = u.eBatEntra > u.eBatSai
-                let buraco = r.seg != u.seg || r.inicioT > u.t + 180 || r.cobreSono || carga != uCarga
+                let trocou = r.perfil != 0 && u.perfil != 0 && r.perfil != u.perfil
+                let buraco = r.seg != u.seg || r.inicioT > u.t + 180 || r.cobreSono || carga != uCarga || trocou
                 if buraco { fecha() }
             }
             atual.append(r)
         }
         fecha()
+        perfisVistos = Array(Set(regs.map(\.perfil))).sorted()
+        if let f = filtroPerfil { lista = lista.filter { $0.perfil == f } }
         sessoes = lista.reversed()
         semData = lista.filter { !$0.temData }
         // dias
         let cal = Calendar.current
         var porDia: [Date: DiaHist] = [:]
-        for r in regs {
+        for r in regs where filtroPerfil == nil || r.perfil == filtroPerfil! {
             guard let quando = data(seg: r.seg, s: r.t) else { continue }
             let dia = cal.startOfDay(for: quando)
             var d = porDia[dia] ?? DiaHist(id: dia)
@@ -373,7 +385,14 @@ final class Historico: ObservableObject {
                       whBatSaiu: saiu, whBatEntrou: entrou, whCSaiu: cSaiu, whCEntrou: cEntrou,
                       mahSaiu: mahS, mahEntrou: mahE, picoW: pico,
                       socInicio: soc0, socFim: soc1,
-                      segundos: Int(ultimo.t) - Int(primeiro.inicioT))
+                      segundos: Int(ultimo.t) - Int(primeiro.inicioT),
+                      perfil: Historico.maisComum(rs.map(\.perfil)))
+    }
+
+    static func maisComum(_ v: [UInt8]) -> UInt8 {
+        var c: [UInt8: Int] = [:]
+        for x in v where x != 0 { c[x, default: 0] += 1 }
+        return c.max { $0.value < $1.value }?.key ?? 0
     }
 
     /// Soma dos últimos `n` dias (n = 0: tudo).

@@ -59,6 +59,8 @@ struct Telemetria: Equatable {
     /// ESP32 v9: última tentativa de entrar numa rede (0 ok, 1 senha errada, 2 rede não achada, 3 sem resposta).
     var wifiFalha = 0
     var wifiFalhaRede = 0
+    /// ESP32 v9: Wi-Fi desligado pelo app (comando 79).
+    var wifiDesligadoApp = false
     /// 0 desligado, 1 procurando/conectando, 2 na rede, 3 rede própria.
     var wifiModo: Int { (wifi ?? 0) & 3 }
     var mqttConectado: Bool { (wifi ?? 0) & 4 != 0 }
@@ -282,6 +284,7 @@ struct Telemetria: Equatable {
             t.wifiFalha = Int(b[98] & 0x0F)
             t.wifiFalhaRede = Int(b[98] >> 4)
         }
+        if b.count >= 100 { t.wifiDesligadoApp = b[99] == 1 }
         return t
     }
 }

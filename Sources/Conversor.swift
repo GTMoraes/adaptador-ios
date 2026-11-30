@@ -478,6 +478,11 @@ final class Conversor: NSObject, ObservableObject {
         escreve(Data(b))
         escreve(Data([0x45, UInt8((perfilFixo ?? 0xFF) & 0xFF)]))
         enviarCapacidade()
+        // v9: os nomes, para as estatísticas da página (o ESP32 grava a bateria em cada minuto do histórico)
+        for x in perfis.prefix(8) {
+            let u = Conversor.bytes(x.nome, max: 15)
+            escreve(Data([0x46, UInt8(x.id & 0xFF), UInt8(u.count)] + u))
+        }
     }
 
     /// Aprende a resistência da bateria escolhida à mão (ou confirmada pela capacidade estimada).
@@ -1061,6 +1066,7 @@ extension Conversor: CBCentralManagerDelegate, CBPeripheralDelegate {
         guard let d = ch.value else { return }
         if ch.uuid == histUUID { Historico.shared.recebeu(d); return }
         if ch.uuid == wifiUUID { recebeuRedes(d); return }
+        if ch.uuid == histUUID, let t = d.first, (0x10...0x12).contains(t) { recebeuRedes(d); return }   // v9: redes
         guard ch.uuid == telUUID else { return }
         recebeu(d)
     }

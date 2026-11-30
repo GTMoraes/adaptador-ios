@@ -5,11 +5,13 @@ import UniformTypeIdentifiers
 /// Histórico de cargas e descargas, baixado do ESP32 (v6) e guardado no iPhone.
 struct HistoricoView: View {
     @ObservedObject private var hist = Historico.shared
+    @EnvironmentObject var conv: Conversor
 
     var body: some View {
         NavigationStack {
             List {
                 secaoSync
+                if hist.perfisVistos.count > 1 || hist.filtroPerfil != nil { secaoFiltro }
                 if hist.dias.isEmpty && hist.semData.isEmpty {
                     Section {
                         Text("Ainda não há histórico. Com o ESP32 v6, cada minuto de carga ou descarga fica gravado "
@@ -37,6 +39,21 @@ struct HistoricoView: View {
     }
 
     // MARK: Seções
+
+    /// v9: o ESP32 grava a bateria em uso em cada registro.
+    private var secaoFiltro: some View {
+        Section {
+            Picker("Bateria", selection: $hist.filtroPerfil) {
+                Text("Todas").tag(UInt8?.none)
+                ForEach(hist.perfisVistos, id: \.self) { p in
+                    Text(conv.nomeDaBateria(p)).tag(UInt8?.some(p))
+                }
+            }
+        } footer: {
+            Text("Desde o ESP32 v9, cada minuto guarda qual bateria estava em uso. Os registros de antes "
+                 + "aparecem como \"bateria não registrada\".")
+        }
+    }
 
     private var secaoSync: some View {
         Section {
@@ -226,6 +243,7 @@ struct DiaView: View {
 
 struct LinhaSessao: View {
     let sessao: Sessao
+    @EnvironmentObject var conv: Conversor
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -251,6 +269,7 @@ struct LinhaSessao: View {
         var p: [String] = [Fmt.duracao(TimeInterval(sessao.segundos))]
         if let a = sessao.socInicio, let b = sessao.socFim { p.append("\(a)% → \(b)%") }
         p.append("pico " + Fmt.w(sessao.picoW))
+        if sessao.perfil != 0 { p.append(conv.nomeDaBateria(sessao.perfil)) }
         return p.joined(separator: " · ")
     }
 }
@@ -281,6 +300,7 @@ struct SessaoView: View {
                 Linha(rotulo: "Início", valor: sessao.inicio.map { $0.formatted(date: .abbreviated, time: .shortened) }
                       ?? "sem data")
                 Linha(rotulo: "Duração", valor: Fmt.duracao(TimeInterval(sessao.segundos)))
+                Linha(rotulo: "Bateria em uso", valor: conv.nomeDaBateria(sessao.perfil))
                 Linha(rotulo: "Bateria", valor: "−" + Fmt.wh(sessao.whBatSaiu) + " · +" + Fmt.wh(sessao.whBatEntrou))
                 Linha(rotulo: "USB-C", valor: "−" + Fmt.wh(sessao.whCSaiu) + " · +" + Fmt.wh(sessao.whCEntrou))
                 Linha(rotulo: "Carga", valor: "−\(sessao.mahSaiu) mAh · +\(sessao.mahEntrou) mAh")
