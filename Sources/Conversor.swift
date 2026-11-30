@@ -196,11 +196,15 @@ final class Conversor: NSObject, ObservableObject {
 
     nonisolated private static func perfisSalvos() -> [PerfilBateria] {
         if let d = UserDefaults.standard.data(forKey: "perfisBateria"),
-           let p = try? JSONDecoder().decode([PerfilBateria].self, from: d), !p.isEmpty { return p }
+           var p = try? JSONDecoder().decode([PerfilBateria].self, from: d), !p.isEmpty {
+            // os nomes que o app criou como "4,0 Ah" viram "4 Ah"
+            for i in p.indices where p[i].nome.hasSuffix(",0 Ah") { p[i].nome = p[i].nome.replacingOccurrences(of: ",0 Ah", with: " Ah") }
+            return p
+        }
         let n = UserDefaults.standard.object(forKey: "nominalAh") as? Double ?? 4.0
         let m = UserDefaults.standard.double(forKey: "medidaWh")
         let usar = UserDefaults.standard.bool(forKey: "usarMedida")
-        var lista = [PerfilBateria(id: 1, nome: "\(Fmt.n(n, 1)) Ah", nominalAh: n, medidaWh: usar && m > 0 ? m : nil)]
+        var lista = [PerfilBateria(id: 1, nome: PerfilBateria.nomeAh(n), nominalAh: n, medidaWh: usar && m > 0 ? m : nil)]
         if n != 2 { lista.append(PerfilBateria(id: 2, nome: "2 Ah", nominalAh: 2)) }
         return lista
     }

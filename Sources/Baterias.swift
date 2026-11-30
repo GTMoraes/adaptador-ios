@@ -16,6 +16,11 @@ struct PerfilBateria: Codable, Identifiable, Equatable {
     var rMohm: Int? = nil
 
     var capacidadeWh: Double { medidaWh ?? nominalAh * Conversor.tensaoNominal }
+
+    /// "4 Ah", "2,5 Ah" (sem o ",0").
+    static func nomeAh(_ ah: Double) -> String {
+        ah == ah.rounded() ? "\(Int(ah)) Ah" : "\(Fmt.n(ah, 1)) Ah"
+    }
     /// O que o ESP32 usa para comparar: a aprendida ou um palpite pelo tamanho
     /// (4 Ah ≈ 65 mΩ, medido em 30/11; 2 Ah ≈ 130 mΩ).
     var rGuia: Int { rMohm ?? Int((260 / max(0.5, nominalAh)).rounded()) }
@@ -35,6 +40,9 @@ struct SeletorBateria: View {
                 ForEach(conv.perfis) { p in
                     Text("\(p.nome) · \(Fmt.wh(p.capacidadeWh))").tag(p.id)
                 }
+            }
+            if conv.perfilFixo == nil, let t = conv.tel, t.esp32v8, !t.perfilConfirmado {
+                Text("Confirma quando um aparelho ou o carregador puxar 1 A ou mais")
             }
             Button {
                 editar = true
@@ -67,7 +75,7 @@ struct SeletorBateria: View {
         let nome = conv.perfilEmUso?.nome ?? "Bateria"
         guard conv.perfilFixo == nil else { return nome }
         guard let t = conv.tel, t.esp32v8 else { return nome }
-        return t.perfilConfirmado ? "\(nome) · detectada" : "\(nome) · medindo…"
+        return t.perfilConfirmado ? "\(nome) · detectada" : "\(nome) · a confirmar"
     }
 }
 
@@ -88,7 +96,8 @@ struct BateriasView: View {
                         LabeledContent("Capacidade estimada", value: "≈ \(Fmt.n(c, 1)) Ah")
                         if !conv.perfis.contains(where: { abs(log(c / $0.nominalAh)) < 0.3 }) {
                             Button {
-                                editando = PerfilBateria(id: conv.proximoIdPerfil(), nome: "\(Fmt.n(c, 1)) Ah",
+                                editando = PerfilBateria(id: conv.proximoIdPerfil(),
+                                                         nome: PerfilBateria.nomeAh((c * 2).rounded() / 2),
                                                          nominalAh: (c * 2).rounded() / 2)
                             } label: {
                                 Label("Criar bateria com ≈ \(Fmt.n(c, 1)) Ah", systemImage: "plus.circle")
@@ -149,7 +158,7 @@ struct BateriasView: View {
     private func emUso(_ t: Telemetria) -> String {
         let nome = conv.perfilEmUso?.nome ?? "—"
         if conv.perfilFixo != nil { return "\(nome) (escolhida)" }
-        return t.perfilConfirmado ? "\(nome) (detectada)" : "\(nome) (ainda medindo)"
+        return t.perfilConfirmado ? "\(nome) (detectada)" : "\(nome) (a confirmar: falta passar 1 A ou mais)"
     }
 
     private func detalhe(_ p: PerfilBateria) -> String {
@@ -203,7 +212,7 @@ struct EditarBateriaView: View {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Salvar") {
                     if perfil.nome.trimmingCharacters(in: .whitespaces).isEmpty {
-                        perfil.nome = "\(Fmt.n(perfil.nominalAh, 1)) Ah"
+                        perfil.nome = PerfilBateria.nomeAh(perfil.nominalAh)
                     }
                     salvar(perfil)
                     dismiss()
