@@ -288,6 +288,9 @@ struct WifiView: View {
                         .foregroundStyle(.orange)
                 }
                 Linha(rotulo: "Adaptador na internet", valor: internetDoAdaptador(t))
+                if t.mqttErro == 3 {
+                    Linha(rotulo: "Maior bloco de memória livre", valor: "\(t.heapKb) KB (precisa de ~20)")
+                }
                 Linha(rotulo: "Configuração", valor: t.wifiCfgVersao == 0 ? "padrão de fábrica"
                       : t.wifiCfgVersao == conv.wifiCfg.versao & 0xFFFF ? "em dia (versão \(t.wifiCfgVersao))"
                       : "versão \(t.wifiCfgVersao) (aqui: \(conv.wifiCfg.versao))")
