@@ -11,11 +11,15 @@ SwiftUI + CoreBluetooth + Swift Charts, sem dependências. iOS 17 ou mais novo, 
   - gráfico de potência e de carga (5, 15 ou 60 min);
   - energia e mAh desde que a bateria foi encaixada;
   - detalhes técnicos.
-- **Capacidade:** teste de capacidade, da bateria cheia até o conversor desligar.
+- **Capacidade:** teste de capacidade, da bateria cheia até o conversor desligar, ou pela carga, da bateria
+  vazia até completar (vale pelos mAh; nas estimativas, usa os mAh × 18 V). O app percebe qual dos dois é.
   - Soma a energia que sai da bateria e guarda o resultado (Wh, mAh, % da nominal, duração, potência média).
   - Termina sozinho quando a bateria acaba, mesmo se ela cortar e levar o ESP32 junto: 2 min sem dados com a tensão abaixo de 17 V.
   - O progresso fica salvo a cada segundo. Se o app fechar, ele continua de onde parou.
   - Um resultado pode virar a capacidade usada nas estimativas do Painel.
+  - Com o ESP32 v6 ou mais novo, o teste é somado pelos registros do histórico: o iPhone pode ir embora
+    no meio, e o resultado sai quando ele volta. Uma descarga ou carga do Histórico também pode virar resultado
+    ("Guardar como teste de capacidade").
 - **Avisos** (Ajustes › Avisos; cada um liga e desliga):
   - alimentando outro aparelho: meia bateria (50%), bateria fraca (20%, ajustável), quase no fim (10%),
     "faltam N min" (15, ajustável), o aparelho passou a puxar menos (abaixo de 60% do pico por 30 s),
@@ -48,7 +52,11 @@ SwiftUI + CoreBluetooth + Swift Charts, sem dependências. iOS 17 ou mais novo, 
   - avisos e Live Activity;
   - modo SWD (para gravar o U2 com o Pico);
   - atualizar o ESP32 por Wi-Fi (abre a rede DW-USBC-OTA por 5 min; sem aviso de conexão perdida nesse tempo);
-  - tela do ESP32 (OLED): nada, painel, gráfico ou alternando, e os avisos de manutenção (ESP32 v5.2);
+  - tela do ESP32 (OLED), em Ajustes › Tela do ESP32: quais telas se revezam e por quanto tempo, brilho,
+    texto ao encaixar a bateria, avisos de manutenção e teste da tela (ESP32 v7; até a v6, nada, painel,
+    gráfico ou alternando);
+  - texto da telinha: editor com prévia no pixel exato (as mesmas fontes da U8g2, em `FontesOLEDDados.swift`),
+    fonte, alinhamento, espaçamento, inverter, parado ou rolando para a esquerda ou para cima, e a velocidade;
   - build instalada, reinícios da telinha e o motivo do último (ESP32 v5 + U2 v3.2), e o diagnóstico
     dos fios 3 e 4 que acordam o ESP32 (v5.2).
 
@@ -144,8 +152,8 @@ demanda, por exemplo para renovar os 90 dias do TestFlight.
 ## Protocolo (resumo; detalhes em ../esp32/FASE2.md)
 
 - Serviço `a1d50001-7c3e-4b8a-9d2f-5e6c0b4a3d21`, anunciado como `DW-USBC`.
-- `a1d50002`: read + notify, 1 vez por segundo, pacote binário v1 de 58 bytes.
-- `a1d50003`: write, 1 byte.
+- `a1d50002`: read + notify, 1 vez por segundo, pacote binário v1 (58 bytes; 68 no ESP32 v7).
+- `a1d50003`: write, 1 byte (e alguns com parâmetros; o texto vai em pedaços `60`/`61`/`62`, ver FASE2.md).
   - `01` alterna a tela, `02` acende, `03` apaga;
   - `04` zera a energia, `05` marca bateria cheia, `06` reinicia a telinha (U2);
   - `10` liga o modo SWD, `11` desliga;

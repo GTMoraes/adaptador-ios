@@ -66,43 +66,32 @@ struct AjustesView: View {
 
     private var telinhaESP32: some View {
         Section {
-            Picker("Mostrar", selection: Binding(
-                get: { conv.tel?.oledModo ?? 1 },
-                set: { conv.definirOled($0) })) {
-                Text("Nada").tag(0)
-                Text("Painel").tag(1)
-                Text("Gráfico").tag(2)
-                Text("Alternando").tag(3)
-            }
-            Toggle(isOn: Binding(
-                get: { conv.tel?.oledAvisos ?? true },
-                set: { conv.enviar($0 ? .oledAvisosLiga : .oledAvisosDesl) })) {
-                VStack(alignment: .leading) {
-                    Text("Avisos de manutenção")
-                    Text("Atualização por Wi-Fi, modo SWD, telinha travada e toques do botão")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            if let r = conv.tel?.oledResponde {
-                Label(r ? "A tela respondeu ao ESP32" : "A tela não respondeu ao ESP32",
-                      systemImage: r ? "checkmark.circle" : "exclamationmark.triangle")
-                    .foregroundStyle(r ? Color.green : Color.orange)
-                Button { conv.enviar(.oledTeste) } label: {
-                    Label("Testar a tela (tudo aceso por 15 s)", systemImage: "rectangle.inset.filled")
-                }
+            NavigationLink {
+                TelaESP32View()
+            } label: {
+                LabeledContent("Tela do ESP32", value: resumoTelinha)
             }
         } header: {
             Text("Tela do ESP32 (OLED)")
         } footer: {
-            if conv.tel?.oledModo == nil {
-                Text("Precisa do ESP32 v5.2 (atualize por Wi-Fi).")
-            } else {
-                Text("Acende só durante carga ou descarga e mostra um resumo por 1 min no fim. "
-                     + "Painel: potência, %, tempo restante e energia desta carga. "
-                     + "Gráfico: potência do último minuto. Alternando: painel, gráfico, energia e USB-C a cada 4 s.")
-            }
+            Text("Quais telas aparecem durante carga ou descarga, o tempo de cada uma, o brilho, "
+                 + "o texto ao encaixar a bateria e o teste da tela.")
         }
-        .disabled(conv.tel?.oledModo == nil)
+    }
+
+    private var resumoTelinha: String {
+        guard let t = conv.tel else { return "" }
+        if let m = t.telas {
+            let n = (m & 0x1F).nonzeroBitCount
+            return n == 0 ? "Apagada" : (n == 1 ? "1 tela" : "\(n) telas")
+        }
+        switch t.oledModo ?? -1 {
+        case 0: return "Nada"
+        case 1: return "Painel"
+        case 2: return "Gráfico"
+        case 3: return "Alternando"
+        default: return ""
+        }
     }
 
     private var checagem: some View {

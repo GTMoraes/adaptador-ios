@@ -41,6 +41,13 @@ struct Telemetria: Equatable {
     var fio3Visto: Bool { (diag ?? 0) & 0x04 != 0 }
     var fio4Visto: Bool { (diag ?? 0) & 0x08 != 0 }
     var ultimoSonoSoRelogio: Bool { (diag ?? 0) & 0x10 != 0 }
+    /// ESP32 v7: telas do revezamento (bit0 painel, bit1 gráfico, bit2 energia, bit3 USB-C, bit4 texto),
+    /// segundos de cada, brilho (0-255), texto ao encaixar a bateria (dezenas de segundos) e CRC do texto (0 = nenhum).
+    var telas: Int? = nil
+    var cicloS: Int? = nil
+    var brilho: Int? = nil
+    var partida10s: Int? = nil
+    var textoCRC: Int? = nil
     /// ESP32 v6.1: a tela (OLED) respondeu no I2C na partida? nil = firmware sem o teste.
     var oledResponde: Bool? { (diag ?? 0) & 0x20 != 0 ? (diag ?? 0) & 0x40 != 0 : nil }
     /// ESP32 v6: intervalo da checagem pelo relógio (min) e byte baixo do último registro do histórico.
@@ -147,6 +154,13 @@ struct Telemetria: Equatable {
         if b.count >= 62 {                       // ESP32 v6
             t.intervaloMin = Int(b[60])
             t.histUltimo = b[61]
+        }
+        if b.count >= 68 {                       // ESP32 v7
+            t.telas = Int(b[62])
+            t.cicloS = Int(b[63])
+            t.brilho = Int(b[64])
+            t.partida10s = Int(b[65])
+            t.textoCRC = u16(66)
         }
         return t
     }

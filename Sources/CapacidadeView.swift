@@ -32,15 +32,15 @@ struct CapacidadeView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(x.nome).font(.headline)
                     HStack {
-                        Grandeza(valor: Fmt.wh(x.wh), rotulo: "energia que saiu")
-                        Grandeza(valor: Fmt.mah(x.mah), rotulo: "carga que saiu")
+                        Grandeza(valor: Fmt.wh(x.whMedido), rotulo: x.pelaCarga ? "energia que entrou" : "energia que saiu")
+                        Grandeza(valor: Fmt.mah(x.mahMedido), rotulo: x.pelaCarga ? "carga que entrou" : "carga que saiu")
                     }
                     HStack {
                         Grandeza(valor: Fmt.duracao(ctx.date.timeIntervalSince(x.inicio)), rotulo: "tempo")
                         Grandeza(valor: Fmt.w(x.potenciaMedia), rotulo: "potência média")
                     }
                     if x.nominalAh > 0 {
-                        let frac = min(1, x.mah / (x.nominalAh * 1000))
+                        let frac = min(1, x.mahMedido / (x.nominalAh * 1000))
                         ProgressView(value: frac) {
                             Text("\(Fmt.pct(frac * 100)) dos \(Fmt.n(x.nominalAh, 1)) Ah nominais")
                                 .font(.caption)
@@ -49,9 +49,19 @@ struct CapacidadeView: View {
                     if let t = conv.tel {
                         Linha(rotulo: "Agora", valor: "\(Fmt.v(t.vbat)) · \(Fmt.w(t.pBat)) · \(t.rotuloEstado.lowercased())")
                     }
-                    Linha(rotulo: "Menor tensão com carga", valor: Fmt.v(x.menorVComCarga))
-                    let semDados = ctx.date.timeIntervalSince(x.ultimaAtualizacao)
-                    if semDados > 10 {
+                    if !x.pelaCarga {
+                        Linha(rotulo: "Menor tensão com carga", valor: Fmt.v(x.menorVComCarga))
+                    }
+                    if x.peloHistorico {
+                        let perto = conv.conexao == .conectado
+                        Label(perto
+                              ? "Somado pelos registros do ESP32, a cada minuto. Pode se afastar com o iPhone."
+                              : "Sem conexão. O ESP32 continua gravando; o resultado chega quando ele e o iPhone se encontrarem.",
+                              systemImage: perto ? "internaldrive" : "antenna.radiowaves.left.and.right.slash")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else if ctx.date.timeIntervalSince(x.ultimaAtualizacao) > 10 {
+                        let semDados = ctx.date.timeIntervalSince(x.ultimaAtualizacao)
                         Label("Sem dados há \(Fmt.duracao(semDados)). Se a bateria desligou, o teste termina sozinho em 2 min.",
                               systemImage: "antenna.radiowaves.left.and.right.slash")
                             .font(.caption)
@@ -63,9 +73,7 @@ struct CapacidadeView: View {
         } header: {
             Text("Teste em andamento")
         } footer: {
-            Text(x.cheiaNoInicio
-                 ? "Começou com a bateria cheia. Deixe descarregar até o conversor desligar."
-                 : "Começou com a bateria em \(Fmt.pct(x.socInicial)): o resultado vai ser parcial.")
+            Text(rodape(x))
         }
 
         Section {
@@ -81,6 +89,24 @@ struct CapacidadeView: View {
                     Button("Descartar", role: .destructive) { conv.cancelarTeste() }
                 }
         }
+    }
+
+    private func linhaMotivo(_ r: ResultadoCapacidade) -> String {
+        var s = r.pelaCarga == true ? "Pela carga · " : ""
+        s += r.motivo
+        if !r.cheiaNoInicio { s += " · começou em \(Fmt.pct(r.socInicial)) (parcial)" }
+        return s
+    }
+
+    private func rodape(_ x: TesteCapacidade) -> String {
+        if x.pelaCarga {
+            return x.completo
+                ? "Pela carga: começou com a bateria vazia. Deixe carregar até completar."
+                : "Pela carga, começando em \(Fmt.pct(x.socInicial)): o resultado vai ser parcial."
+        }
+        return x.completo
+            ? "Começou com a bateria cheia. Deixe descarregar até o conversor desligar."
+            : "Começou com a bateria em \(Fmt.pct(x.socInicial)): o resultado vai ser parcial."
     }
 
     // MARK: Novo teste
@@ -111,10 +137,13 @@ struct CapacidadeView: View {
             Text("Novo teste")
         } footer: {
             Text("""
-            1. Carregue a bateria até o app avisar que a carga completou.
-            2. Toque em Começar e ligue uma carga constante na USB-C (de 20 a 60 W é o ideal).
-            3. Deixe descarregar até o conversor desligar. O app soma a energia que sai da bateria e guarda o resultado sozinho.
-            O iPhone precisa ficar perto, com o app aberto ou em segundo plano.
+            Pela descarga (o mais fiel): carregue até a carga completar, toque em Começar e ligue uma carga constante \
+            na USB-C (de 20 a 60 W é o ideal) até o conversor desligar.
+            Pela carga: com a bateria vazia (o conversor desligou a saída), toque em Começar e ligue o carregador \
+            até completar. Vale pelos mAh; os Wh que entram incluem as perdas de carregar.
+            O app percebe sozinho qual dos dois é e guarda o resultado quando acaba.
+            Com o ESP32 v6 ou mais novo, o iPhone pode ir embora: o ESP32 grava cada minuto e o app soma quando você voltar. \
+            Esqueceu de começar? Abra a descarga no Histórico e toque em "Guardar como teste de capacidade".
             """)
         }
     }
@@ -135,13 +164,13 @@ struct CapacidadeView: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     HStack {
-                        Grandeza(valor: Fmt.wh(r.wh), rotulo: "energia")
-                        Grandeza(valor: Fmt.mah(r.mah), rotulo: "carga")
+                        Grandeza(valor: Fmt.wh(r.wh), rotulo: r.pelaCarga == true ? "energia (entrou)" : "energia")
+                        Grandeza(valor: Fmt.mah(r.mah), rotulo: r.pelaCarga == true ? "carga (entrou)" : "carga")
                         Grandeza(valor: Fmt.pct(r.percentualNominal), rotulo: "dos \(Fmt.n(r.nominalAh, 1)) Ah")
                     }
                     Text("\(Fmt.duracao(r.duracao)) a \(Fmt.w(r.potenciaMedia)) em média · terminou em \(Fmt.v(r.vFinal))")
                         .font(.caption).foregroundStyle(.secondary)
-                    Text(r.cheiaNoInicio ? r.motivo : "\(r.motivo) · começou em \(Fmt.pct(r.socInicial)) (parcial)")
+                    Text(linhaMotivo(r))
                         .font(.caption).foregroundStyle(.secondary)
                     Button("Usar nas estimativas do painel") { conv.usarComoCapacidade(r) }
                         .font(.caption.weight(.semibold))

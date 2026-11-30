@@ -257,8 +257,10 @@ struct LinhaSessao: View {
 
 struct SessaoView: View {
     let sessao: Sessao
+    @EnvironmentObject var conv: Conversor
     @ObservedObject private var hist = Historico.shared
     @State private var novaData = Date()
+    @State private var guardado = false
 
     var body: some View {
         List {
@@ -288,6 +290,22 @@ struct SessaoView: View {
                 Linha(rotulo: "Pico", valor: Fmt.w(sessao.picoW))
                 if let e = eficiencia {
                     Linha(rotulo: "Eficiência", valor: Fmt.pct(e * 100))
+                }
+            }
+            if sessao.whBatSaiu + sessao.whBatEntrou > 0.5 {
+                Section {
+                    Button {
+                        conv.guardarComoTeste(sessao)
+                        guardado = true
+                    } label: {
+                        Label(guardado ? "Guardado na aba Capacidade" : "Guardar como teste de capacidade",
+                              systemImage: guardado ? "checkmark.circle" : "battery.100percent")
+                    }
+                    .disabled(guardado)
+                } footer: {
+                    Text(sessao.carga
+                         ? "Para uma carga que começou com a bateria vazia e foi até completar (vale pelos mAh)."
+                         : "Para uma descarga que começou com a bateria cheia e foi até o conversor desligar.")
                 }
             }
             if !sessao.temData {

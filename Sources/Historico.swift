@@ -21,6 +21,8 @@ struct Registro: Hashable {
 
     var carregando: Bool { flags & 0x01 != 0 }
     var descarregando: Bool { flags & 0x02 != 0 }
+    /// O IP2366 disse que a carga completou (no fim deste minuto).
+    var cheia: Bool { flags & 0x04 != 0 }
     var cobreSono: Bool { flags & 0x08 != 0 }
     var inicioT: UInt32 { t >= UInt32(dur) ? t - UInt32(dur) : 0 }
     /// Potência média da bateria no registro (W).
@@ -121,6 +123,12 @@ final class Historico: ObservableObject {
     @Published private(set) var espMaior: UInt32?
     @Published private(set) var conectado = false
 
+    /// Chamado depois de cada sincronização completa (o teste de capacidade soma por aqui).
+    var aoAtualizar: (@MainActor () -> Void)?
+    /// Segmento e relógio do ESP32 pelo último estado recebido nesta conexão.
+    private(set) var segAtual: UInt16?
+    private var relogioStatus: (s: UInt32, em: Date)?
+
     private var brutos: [UInt32: Data] = [:]
     private var ancoras: [Ancora] = []
     private var enviar: ((Data) -> Void)?
@@ -155,6 +163,14 @@ final class Historico: ObservableObject {
         enviar = nil
         conectado = false
         sincronizando = false
+        segAtual = nil
+        relogioStatus = nil
+    }
+
+    /// Segmento e relógio do ESP32 agora (precisa de um estado recebido nesta conexão).
+    func relogioAgora() -> (seg: UInt16, s: UInt32)? {
+        guard let seg = segAtual, let r = relogioStatus else { return nil }
+        return (seg: seg, s: r.s + UInt32(max(0, Date().timeIntervalSince(r.em)).rounded()))
     }
 
     func pedirStatus() {
@@ -189,6 +205,8 @@ final class Historico: ObservableObject {
             let agora = Self.u32(b, 11)
             espMenor = menor
             espMaior = maior
+            segAtual = seg
+            relogioStatus = (s: agora, em: Date())
             adicionaAncora(Ancora(seg: seg, s: agora, data: Date(), manual: false))
             if sincronizando {
                 sincronizando = false
@@ -197,6 +215,7 @@ final class Historico: ObservableObject {
                 salvar()
             }
             pedeOQueFalta(menor: menor, maior: maior)
+            if !sincronizando { aoAtualizar?() }
         }
     }
 

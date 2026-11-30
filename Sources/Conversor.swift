@@ -33,6 +33,8 @@ enum Comando: UInt8 {
     case oledGrafico   = 0x32
     case oledAlternando = 0x33
     case oledTeste     = 0x34   // v6.1: tela toda acesa por 15 s, para ver se o OLED funciona
+    case oledMostrarTexto = 0x36 // v7: mostra o texto guardado por 20 s
+    case apagarTexto   = 0x63   // v7: apaga o texto guardado
     case oledAvisosDesl = 0x38
     case oledAvisosLiga = 0x39
     case modoSWDLiga  = 0x10
@@ -56,9 +58,33 @@ struct TesteCapacidade: Codable, Equatable {
     var ultimoV: Double
     var menorVComCarga: Double
     var ultimaAtualizacao: Date
+    /// Pelo histórico do ESP32 (v6+): segmento e relógio dele no começo. O ESP32 grava cada minuto
+    /// mesmo com o iPhone longe, e o app soma os registros quando eles chegam. nil = teste ao vivo (antigo).
+    var seg: UInt16? = nil
+    var s0: UInt32? = nil
+    /// Teste pela carga (da bateria vazia até completar): o que entra. Opcionais para ler testes antigos.
+    var entrouWh: Double? = nil
+    var entrouMah: Double? = nil
+    var segundosCarregando: Double? = nil
+    var ultimoContadorWhEntrou: Double? = nil
+    var ultimoContadorMahEntrou: Double? = nil
+    var carregandoNoInicio: Bool? = nil
 
+    var peloHistorico: Bool { seg != nil }
     var duracao: TimeInterval { ultimaAtualizacao.timeIntervalSince(inicio) }
-    var potenciaMedia: Double { segundosDescarregando > 0 ? wh * 3600 / segundosDescarregando : 0 }
+    /// Mede a carga em vez da descarga: entrou mais do que saiu (ou, sem nada ainda, começou carregando).
+    var pelaCarga: Bool {
+        let e = entrouWh ?? 0
+        return e > wh || (e == wh && carregandoNoInicio == true)
+    }
+    var whMedido: Double { pelaCarga ? (entrouWh ?? 0) : wh }
+    var mahMedido: Double { pelaCarga ? (entrouMah ?? 0) : mah }
+    /// Começou do jeito certo: cheia para a descarga, vazia para a carga.
+    var completo: Bool { pelaCarga ? socInicial <= 2 : cheiaNoInicio }
+    var potenciaMedia: Double {
+        let s = pelaCarga ? (segundosCarregando ?? 0) : segundosDescarregando
+        return s > 0 ? whMedido * 3600 / s : 0
+    }
 }
 
 struct ResultadoCapacidade: Codable, Identifiable, Equatable {
@@ -74,6 +100,8 @@ struct ResultadoCapacidade: Codable, Identifiable, Equatable {
     var cheiaNoInicio: Bool
     var vFinal: Double
     var motivo: String
+    /// Medido pela carga (da bateria vazia até completar). nil nos resultados antigos (descarga).
+    var pelaCarga: Bool? = nil
 
     /// Capacidade medida em relação à nominal (pelos mAh).
     var percentualNominal: Double { nominalAh > 0 ? mah / (nominalAh * 1000) * 100 : 0 }
@@ -97,6 +125,10 @@ final class Conversor: NSObject, ObservableObject {
     @Published private(set) var atualizandoAte: Date?
     var atualizando: Bool { (atualizandoAte ?? .distantPast) > Date() }
     @Published var erro: String?
+    /// Envio do texto da telinha em andamento (0 a 1).
+    @Published private(set) var progressoTexto: Double?
+    private var filaTexto: [Data] = []
+    private var totalTexto = 0
 
     @Published private(set) var teste: TesteCapacidade?
     @Published private(set) var resultados: [ResultadoCapacidade] = []
@@ -172,6 +204,7 @@ final class Conversor: NSObject, ObservableObject {
     override init() {
         super.init()
         carregaPersistido()
+        Historico.shared.aoAtualizar = { [weak self] in self?.avaliaTeste() }
         motor.prefs = prefsAlertas
         UNUserNotificationCenter.current().delegate = Notificador.shared
         central = CBCentralManager(delegate: self, queue: .main)
@@ -205,6 +238,74 @@ final class Conversor: NSObject, ObservableObject {
     func definirIntervalo(_ minutos: Int) {
         guard let p = peripheral, let ch = cmdChar, (1...60).contains(minutos) else { return }
         p.writeValue(Data([0x50, UInt8(minutos)]), for: ch, type: .withResponse)
+    }
+
+    private func enviarBytes(_ b: [UInt8]) {
+        guard let p = peripheral, let ch = cmdChar else {
+            erro = "Sem conexão com o conversor."
+            return
+        }
+        p.writeValue(Data(b), for: ch, type: .withResponse)
+    }
+
+    /// Telas do revezamento (bit0 painel, bit1 gráfico, bit2 energia, bit3 USB-C, bit4 texto)
+    /// e segundos de cada uma (ESP32 v7).
+    func definirTelas(_ mascara: Int, ciclo: Int) {
+        enviarBytes([0x35, UInt8(mascara & 0x1F), UInt8(max(1, min(60, ciclo)))])
+    }
+
+    /// Contraste do OLED, 0 a 255 (ESP32 v7).
+    func definirBrilho(_ valor: Int) {
+        enviarBytes([0x37, UInt8(max(0, min(255, valor)))])
+    }
+
+    /// Por quanto tempo o texto aparece ao encaixar a bateria, em dezenas de segundos (0 = não mostra).
+    func definirPartida(_ dezenas: Int) {
+        enviarBytes([0x3A, UInt8(max(0, min(30, dezenas)))])
+    }
+
+    func apagarTexto() {
+        enviar(.apagarTexto)
+    }
+
+    /// Manda a imagem do texto em pedaços: 60 (cabeçalho), 61 (dados), 62 (CRC). Um por vez:
+    /// o próximo sai quando o ESP32 confirma o anterior.
+    func enviarTexto(_ img: ImagemOLED) {
+        guard let p = peripheral, cmdChar != nil, p.state == .connected else {
+            erro = "Sem conexão com o conversor."
+            return
+        }
+        let pedaco = max(20, min(244, p.maximumWriteValueLength(for: .withoutResponse))) - 3
+        var fila: [Data] = []
+        let w = UInt16(img.w), h = UInt16(img.h)
+        fila.append(Data([0x60, UInt8(w & 0xFF), UInt8(w >> 8), UInt8(h & 0xFF), UInt8(h >> 8),
+                          UInt8(img.modo), UInt8(max(1, min(255, img.vel))), 0]))
+        var off = 0
+        while off < img.bits.count {
+            let n = min(pedaco, img.bits.count - off)
+            var pacote: [UInt8] = [0x61, UInt8(off & 0xFF), UInt8(off >> 8)]
+            pacote.append(contentsOf: img.bits[off..<(off + n)])
+            fila.append(Data(pacote))
+            off += n
+        }
+        let crc = Registro.crc16(img.bits, 0, img.bits.count)
+        fila.append(Data([0x62, UInt8(crc & 0xFF), UInt8(crc >> 8)]))
+        filaTexto = fila
+        totalTexto = fila.count
+        progressoTexto = 0
+        mandaProximoTexto()
+    }
+
+    private func mandaProximoTexto() {
+        guard !filaTexto.isEmpty else { progressoTexto = nil; return }
+        guard let p = peripheral, let ch = cmdChar, p.state == .connected else {
+            filaTexto = []
+            progressoTexto = nil
+            erro = "A conexão caiu no meio do envio do texto."
+            return
+        }
+        p.writeValue(filaTexto.removeFirst(), for: ch, type: .withResponse)
+        progressoTexto = Double(totalTexto - filaTexto.count) / Double(max(1, totalTexto))
     }
 
     /// Modo do OLED a partir do número (0 nada, 1 painel, 2 gráfico, 3 alternando).
@@ -262,6 +363,13 @@ final class Conversor: NSObject, ObservableObject {
             ultimoV: t.vbat, menorVComCarga: t.vbat, ultimaAtualizacao: Date())
         novo.ultimoContadorWh = t.eSaiuBat
         novo.ultimoContadorMah = t.mahSaiu
+        novo.ultimoContadorWhEntrou = t.eEntrouBat
+        novo.ultimoContadorMahEntrou = t.mahEntrou
+        novo.carregandoNoInicio = t.carregando
+        if let r = Historico.shared.relogioAgora() {      // ESP32 v6+: o teste não depende do iPhone por perto
+            novo.seg = r.seg
+            novo.s0 = r.s
+        }
         teste = novo
         salvaTeste()
         atualizaTelaAcesa()
@@ -269,11 +377,12 @@ final class Conversor: NSObject, ObservableObject {
     }
 
     func terminarTeste(motivo: String = "Terminado à mão") {
+        if teste?.peloHistorico == true { somaPeloHistorico() }
         guard let t = teste else { return }
         let r = ResultadoCapacidade(
-            data: t.inicio, nome: t.nome, nominalAh: t.nominalAh, wh: t.wh, mah: t.mah,
+            data: t.inicio, nome: t.nome, nominalAh: t.nominalAh, wh: t.whMedido, mah: t.mahMedido,
             duracao: t.duracao, potenciaMedia: t.potenciaMedia, socInicial: t.socInicial,
-            cheiaNoInicio: t.cheiaNoInicio, vFinal: t.ultimoV, motivo: motivo)
+            cheiaNoInicio: t.completo, vFinal: t.ultimoV, motivo: motivo, pelaCarga: t.pelaCarga)
         resultados.insert(r, at: 0)
         teste = nil
         salvaTeste()
@@ -289,18 +398,126 @@ final class Conversor: NSObject, ObservableObject {
         atualizaTelaAcesa()
     }
 
+    // MARK: Teste pelo histórico do ESP32
+
+    /// Soma os registros do ESP32 desde o começo do teste e devolve o motivo do fim, se já acabou.
+    @discardableResult
+    private func somaPeloHistorico() -> String? {
+        guard var x = teste, let seg = x.seg, let s0 = x.s0 else { return nil }
+        let h = Historico.shared
+        var wh = 0.0, mah = 0.0, segundos = 0.0
+        var whE = 0.0, mahE = 0.0, segundosE = 0.0
+        var menorV = x.vInicial, vFim = x.vInicial, vFimCarga = x.vInicial
+        var ultimo: Registro?
+        // sentido do teste: o da primeira atividade (ou o do começo, se começou carregando)
+        var sentido: Int? = x.carregandoNoInicio == true ? 2 : nil      // 1 descarga, 2 carga
+        var descarregou = false, carregou = false, encheu = false
+        var fim: String?
+        for r in h.registros where r.seg == seg && r.t > s0 {
+            let saindo = r.eBatSai > r.eBatEntra, entrando = r.eBatEntra > r.eBatSai
+            if sentido == nil {
+                if saindo { sentido = 1 } else if entrando { sentido = 2 }
+            }
+            if sentido == 1 && entrando && descarregou {     // voltou a carregar: a descarga acabou
+                fim = vFim < Self.vVazia ? "Bateria vazia: o conversor desligou a saída"
+                                         : "Começou a carregar antes de a bateria esvaziar"
+                break
+            }
+            if sentido == 2 && saindo && carregou {          // começou a descarregar: a carga acabou
+                fim = encheu ? "Carga completa" : "Começou a descarregar antes de a bateria encher"
+                break
+            }
+            // o primeiro registro pode ter começado antes do teste: só a parte de dentro
+            let frac = (r.inicioT < s0 && r.dur > 0) ? Double(r.t - s0) / Double(r.dur) : 1
+            wh += Double(r.eBatSai) / 1000 * frac
+            mah += Double(r.mahSai) * frac
+            whE += Double(r.eBatEntra) / 1000 * frac
+            mahE += Double(r.mahEntra) * frac
+            let v = Double(r.vbat10mV) / 100
+            if saindo {
+                descarregou = true
+                segundos += Double(r.dur) * frac
+                if v > 5 {
+                    menorV = min(menorV, v)
+                    vFim = v
+                }
+            }
+            if entrando {
+                carregou = true
+                segundosE += Double(r.dur) * frac
+                if v > 5 { vFimCarga = v }
+                if r.cheia { encheu = true }
+            }
+            ultimo = r
+            if sentido == 2 && encheu { fim = "Carga completa"; break }
+        }
+        x.wh = wh
+        x.mah = mah
+        x.entrouWh = whE
+        x.entrouMah = mahE
+        x.segundosDescarregando = segundos
+        x.segundosCarregando = segundosE
+        x.menorVComCarga = menorV
+        x.ultimoV = sentido == 2 ? vFimCarga : vFim
+        if let u = ultimo, let d = h.data(seg: u.seg, s: u.t) { x.ultimaAtualizacao = d }
+        if fim == nil, let agora = h.segAtual, agora != seg {
+            fim = vFim < 17 ? "A bateria desligou (o ESP32 reiniciou depois de \(Fmt.v(vFim)))"
+                            : "O ESP32 reiniciou no meio do teste (bateria retirada?)"
+        }
+        if fim == nil, sentido != 2, descarregou, vFim < Self.vVazia, let t = tel, !t.descarregando {
+            fim = "Bateria vazia: o conversor desligou a saída"
+        }
+        if fim == nil, sentido == 2, carregou, let t = tel, t.cargaCompleta {
+            fim = "Carga completa"
+        }
+        teste = x
+        salvaTeste()
+        return fim
+    }
+
+    /// Chamado a cada sincronização do histórico.
+    private func avaliaTeste() {
+        guard teste?.peloHistorico == true else { return }
+        if let motivo = somaPeloHistorico() { terminarTeste(motivo: motivo) }
+    }
+
+    /// Uma descarga do histórico vira resultado de teste (para quando não deu para tocar em Começar).
+    func guardarComoTeste(_ s: Sessao) {
+        let nominal = UserDefaults.standard.object(forKey: "ultimoNominal") as? Double ?? 4.0
+        let ativos = s.registros.filter { s.carga ? $0.eBatEntra > $0.eBatSai : $0.eBatSai > $0.eBatEntra }
+        let segundos = ativos.reduce(0.0) { $0 + Double($1.dur) }
+        let vFinal = ativos.last(where: { $0.vbat10mV > 0 }).map { Double($0.vbat10mV) / 100 } ?? 0
+        let wh = s.carga ? s.whBatEntrou : s.whBatSaiu
+        let soc0 = s.socInicio ?? (s.carga ? 100 : 0)
+        let encheu = s.registros.contains { $0.cheia }
+        let r = ResultadoCapacidade(
+            data: s.inicio ?? Date(), nome: resultados.first?.nome ?? "Bateria", nominalAh: nominal,
+            wh: wh, mah: Double(s.carga ? s.mahEntrou : s.mahSaiu), duracao: TimeInterval(s.segundos),
+            potenciaMedia: segundos > 0 ? wh * 3600 / segundos : 0,
+            socInicial: Double(soc0), cheiaNoInicio: s.carga ? soc0 <= 2 : soc0 >= 100,
+            vFinal: vFinal,
+            motivo: s.carga ? (encheu ? "Guardado do histórico · carga completa" : "Guardado do histórico · carga sem completar")
+                            : "Guardado do histórico",
+            pelaCarga: s.carga)
+        resultados.insert(r, at: 0)
+        resultados.sort { $0.data > $1.data }
+        salvaResultados()
+    }
+
     func apagarResultado(_ r: ResultadoCapacidade) {
         resultados.removeAll { $0.id == r.id }
         salvaResultados()
     }
 
     func usarComoCapacidade(_ r: ResultadoCapacidade) {
-        capacidadeMedidaWh = r.wh
+        // pela carga, os Wh incluem as perdas de carregar: usa os mAh na tensão nominal
+        capacidadeMedidaWh = r.pelaCarga == true ? r.mah / 1000 * Self.tensaoNominal : r.wh
         usarMedida = true
     }
 
     private func processaTeste(_ t: Telemetria) {
-        guard var x = teste else { return }
+        guard let atual = teste, !atual.peloHistorico else { return }   // pelo histórico: soma em avaliaTeste
+        var x = atual
         let agora = Date()
         // Contadores do U2: zeram quando ele reinicia (ou com "zerar energia").
         if let ant = x.ultimoContadorWh {
@@ -313,17 +530,35 @@ final class Conversor: NSObject, ObservableObject {
         }
         x.ultimoContadorWh = t.eSaiuBat
         x.ultimoContadorMah = t.mahSaiu
+        if let ant = x.ultimoContadorWhEntrou {
+            let d = t.eEntrouBat - ant
+            x.entrouWh = (x.entrouWh ?? 0) + (d >= 0 ? d : t.eEntrouBat)
+        }
+        if let ant = x.ultimoContadorMahEntrou {
+            let d = t.mahEntrou - ant
+            x.entrouMah = (x.entrouMah ?? 0) + (d >= 0 ? d : t.mahEntrou)
+        }
+        x.ultimoContadorWhEntrou = t.eEntrouBat
+        x.ultimoContadorMahEntrou = t.mahEntrou
         if t.descarregando {
             x.segundosDescarregando += min(5, agora.timeIntervalSince(x.ultimaAtualizacao))
             x.menorVComCarga = min(x.menorVComCarga, t.vbat)
+        }
+        if t.carregando {
+            x.segundosCarregando = (x.segundosCarregando ?? 0) + min(5, agora.timeIntervalSince(x.ultimaAtualizacao))
         }
         if t.acordado || t.vbat > 5 { x.ultimoV = t.vbat }
         x.ultimaAtualizacao = agora
         teste = x
         salvaTeste()
 
+        // Pela carga: o IP2366 disse que completou.
+        if x.pelaCarga, x.whMedido > 0.5, t.cargaCompleta {
+            terminarTeste(motivo: "Carga completa")
+            return
+        }
         // A saída desligou com a bateria lá embaixo: acabou.
-        if !t.descarregando, !t.carregando, x.wh > 0.5, t.vbat > 5, t.vbat < Self.vVazia {
+        if !x.pelaCarga, !t.descarregando, !t.carregando, x.wh > 0.5, t.vbat > 5, t.vbat < Self.vVazia {
             terminarTeste(motivo: "Bateria vazia: o conversor desligou a saída")
         }
     }
@@ -331,7 +566,7 @@ final class Conversor: NSObject, ObservableObject {
     /// Sem pacotes por um tempo durante o teste: se a tensão já estava baixa,
     /// a bateria provavelmente cortou (e levou o ESP32 junto).
     private func verificaSilencio() {
-        guard let x = teste else { return }
+        guard let x = teste, !x.peloHistorico else { return }      // pelo histórico, longe é normal
         let silencio = Date().timeIntervalSince(x.ultimaAtualizacao)
         if silencio > 120, x.ultimoV < 17.0, x.wh > 0.5 {
             terminarTeste(motivo: "Bateria desligou (o conversor parou de responder com \(Fmt.v(x.ultimoV)))")
@@ -527,6 +762,11 @@ extension Conversor: CBCentralManagerDelegate, CBPeripheralDelegate {
                         error: Error?) {
         cmdChar = nil
         histChar = nil
+        if progressoTexto != nil {
+            filaTexto = []
+            progressoTexto = nil
+            erro = "A conexão caiu no meio do envio do texto."
+        }
         Historico.shared.desconectou()
         conexao = .procurando
         desconectouEm = Date()
@@ -585,6 +825,16 @@ extension Conversor: CBCentralManagerDelegate, CBPeripheralDelegate {
     }
 
     func peripheral(_ p: CBPeripheral, didWriteValueFor ch: CBCharacteristic, error: Error?) {
+        if ch.uuid == cmdUUID, progressoTexto != nil {
+            if let e = error {
+                filaTexto = []
+                progressoTexto = nil
+                erro = "O texto não chegou: \(e.localizedDescription)"
+            } else {
+                mandaProximoTexto()
+            }
+            return
+        }
         if let e = error { erro = "Comando não chegou: \(e.localizedDescription)" }
     }
 }
