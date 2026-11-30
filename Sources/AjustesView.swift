@@ -193,6 +193,19 @@ struct AjustesView: View {
         }
     }
 
+    static func duracao(_ s: Int) -> String {
+        s < 60 ? "\(s) s" : s % 60 == 0 ? "\(s / 60) min" : "\(s / 60) min \(s % 60) s"
+    }
+
+    static func ultimoSono(_ t: Telemetria) -> String {
+        let n = t.intervaloMin.map { "\($0) min" } ?? "o intervalo"
+        guard t.ultimoSonoSoRelogio else { return "botão, carregador ou a cada \(n)" }
+        var s = "só pelo relógio"
+        if let d = t.sonoDuracaoS { s += ", \(duracao(d))" }
+        if let m = t.sonoMotivo { s += " (\(m))" }
+        return s
+    }
+
     private var atualizacaoESP32: some View {
         Section {
             if conv.atualizando, let ate = conv.atualizandoAte {
@@ -369,8 +382,10 @@ struct AjustesView: View {
                       valor: t.fio3Agora ? "com atividade" : (t.fio3Visto ? "visto desde que ligou" : "nunca visto"))
                 Linha(rotulo: "Fio do pino 4 (SCL)",
                       valor: t.fio4Agora ? "com atividade" : (t.fio4Visto ? "visto desde que ligou" : "nunca visto"))
-                Linha(rotulo: "Último sono",
-                      valor: t.ultimoSonoSoRelogio ? "só pelo relógio (2 min)" : "botão, carregador ou 2 min")
+                Linha(rotulo: "Último sono", valor: Self.ultimoSono(t))
+                if t.sonoSemFiosVezes > 0 {
+                    Linha(rotulo: "Sonos sem os fios", valor: t.sonoSemFiosVezes >= 15 ? "15 ou mais" : "\(t.sonoSemFiosVezes)")
+                }
             }
             Linha(rotulo: "Build", valor: "\(BuildInfo.run) · \(BuildInfo.commit)")
             Linha(rotulo: "Compilado em", valor: BuildInfo.date)

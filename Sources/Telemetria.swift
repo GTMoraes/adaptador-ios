@@ -41,6 +41,19 @@ struct Telemetria: Equatable {
     var fio3Visto: Bool { (diag ?? 0) & 0x04 != 0 }
     var fio4Visto: Bool { (diag ?? 0) & 0x08 != 0 }
     var ultimoSonoSoRelogio: Bool { (diag ?? 0) & 0x10 != 0 }
+    /// ESP32 v8.1: o que impediu armar os fios no último sono (bits 0–3) e sonos sem os fios desde que ligou.
+    var sonoFios: Int? = nil
+    /// ESP32 v8.1: duração do último sono (s).
+    var sonoDuracaoS: Int? = nil
+    var sonoSemFiosVezes: Int { (sonoFios ?? 0) >> 4 }
+    /// Por que o último sono foi só pelo relógio, em palavras.
+    var sonoMotivo: String? {
+        guard let f = sonoFios, f & 0x0F != 0 else { return nil }
+        var p: [String] = []
+        if f & 0x04 != 0 { p.append("pino 3 preso em baixo") } else if f & 0x01 != 0 { p.append("barulho no pino 3") }
+        if f & 0x08 != 0 { p.append("pino 4 preso em baixo") } else if f & 0x02 != 0 { p.append("barulho no pino 4") }
+        return p.joined(separator: " e ")
+    }
     /// ESP32 v7: telas do revezamento (bit0 painel, bit1 gráfico, bit2 energia, bit3 USB-C, bit4 texto),
     /// segundos de cada, brilho (0-255), texto ao encaixar a bateria (dezenas de segundos) e CRC do texto (0 = nenhum).
     var telas: Int? = nil
@@ -215,6 +228,10 @@ struct Telemetria: Equatable {
             t.rMohm = r == 0 ? nil : Int(r)
             let c = u16(80)
             t.capEstAh = c == 0 ? nil : Double(c) / 1000
+        }
+        if b.count >= 84 {                       // ESP32 v8.1: sono
+            t.sonoFios = Int(b[82])
+            t.sonoDuracaoS = b[83] == 0 ? nil : Int(b[83]) * 15
         }
         return t
     }

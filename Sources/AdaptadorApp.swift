@@ -134,6 +134,9 @@ struct FaixaConexao: View {
     private func texto(agora: Date) -> String {
         if conv.dormindo && conv.conexao != .conectado {
             var s = "Conversor em repouso profundo · aperte o botão dele para acordar"
+            if let t = conv.tel, t.ultimoSonoSoRelogio, let d = t.sonoDuracaoS {
+                s += " (pode levar até \(AjustesView.duracao(d)))"
+            }
             if let u = conv.ultimoPacote { s += " · dados de \(u.formatted(date: .omitted, time: .shortened))" }
             return s
         }
