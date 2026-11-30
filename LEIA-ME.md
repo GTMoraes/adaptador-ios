@@ -42,7 +42,9 @@ SwiftUI + CoreBluetooth + Swift Charts, sem dependências. iOS 17 ou mais novo, 
   - avisos e Live Activity;
   - modo SWD (para gravar o U2 com o Pico);
   - atualizar o ESP32 por Wi-Fi (abre a rede DW-USBC-OTA por 5 min; sem aviso de conexão perdida nesse tempo);
-  - build instalada, reinícios da telinha e o motivo do último (ESP32 v5 + U2 v3.2).
+  - tela do ESP32 (OLED): nada, painel, gráfico ou alternando, e os avisos de manutenção (ESP32 v5.2);
+  - build instalada, reinícios da telinha e o motivo do último (ESP32 v5 + U2 v3.2), e o diagnóstico
+    dos fios 3 e 4 que acordam o ESP32 (v5.2).
 
 Com tudo parado, o ESP32 entra em sono profundo (firmware v4). O app mostra "repouso profundo" com os últimos números,
 encerra a Live Activity e não avisa de conexão perdida. Ele acorda quando o conversor acorda (botão, aparelho ou

@@ -15,6 +15,7 @@ struct AjustesView: View {
                 contadores
                 avisos
                 liveActivity
+                telinhaESP32
                 gravacao
                 atualizacaoESP32
                 sobre
@@ -60,6 +61,39 @@ struct AjustesView: View {
                      + "a porcentagem e os contadores do U2 recomeçam.")
             }
         }
+    }
+
+    private var telinhaESP32: some View {
+        Section {
+            Picker("Mostrar", selection: Binding(
+                get: { conv.tel?.oledModo ?? 1 },
+                set: { conv.definirOled($0) })) {
+                Text("Nada").tag(0)
+                Text("Painel").tag(1)
+                Text("Gráfico").tag(2)
+                Text("Alternando").tag(3)
+            }
+            Toggle(isOn: Binding(
+                get: { conv.tel?.oledAvisos ?? true },
+                set: { conv.enviar($0 ? .oledAvisosLiga : .oledAvisosDesl) })) {
+                VStack(alignment: .leading) {
+                    Text("Avisos de manutenção")
+                    Text("Atualização por Wi-Fi, modo SWD, telinha travada e toques do botão")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        } header: {
+            Text("Tela do ESP32 (OLED)")
+        } footer: {
+            if conv.tel?.oledModo == nil {
+                Text("Precisa do ESP32 v5.2 (atualize por Wi-Fi).")
+            } else {
+                Text("Acende só durante carga ou descarga e mostra um resumo por 1 min no fim. "
+                     + "Painel: potência, %, tempo restante e energia desta carga. "
+                     + "Gráfico: potência do último minuto. Alternando: painel, gráfico, energia e USB-C a cada 4 s.")
+            }
+        }
+        .disabled(conv.tel?.oledModo == nil)
     }
 
     private var atualizacaoESP32: some View {
@@ -196,6 +230,14 @@ struct AjustesView: View {
             }
             if let q = conv.tel?.u2ReiniciosQuentes, q > 0 {
                 Linha(rotulo: "Reinícios sem perder a %", valor: "\(q)")
+            }
+            if let t = conv.tel, t.diag != nil {
+                Linha(rotulo: "Fio do pino 3 (SDA)",
+                      valor: t.fio3Agora ? "com atividade" : (t.fio3Visto ? "visto desde que ligou" : "nunca visto"))
+                Linha(rotulo: "Fio do pino 4 (SCL)",
+                      valor: t.fio4Agora ? "com atividade" : (t.fio4Visto ? "visto desde que ligou" : "nunca visto"))
+                Linha(rotulo: "Último sono",
+                      valor: t.ultimoSonoSoRelogio ? "só pelo relógio (2 min)" : "botão, carregador ou 2 min")
             }
             Linha(rotulo: "Build", valor: "\(BuildInfo.run) · \(BuildInfo.commit)")
             Linha(rotulo: "Compilado em", valor: BuildInfo.date)

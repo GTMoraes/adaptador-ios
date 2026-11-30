@@ -28,6 +28,12 @@ enum Comando: UInt8 {
     case bateriaCheia = 0x05
     case reiniciarU2  = 0x06   // pulso no NRST do U2 (a telinha)
     case modoAtualizacao = 0x20 // o ESP32 reinicia com Wi-Fi próprio por 5 min (sem Bluetooth)
+    case oledNada      = 0x30   // OLED do ESP32 (v5.2): o que mostrar durante carga ou descarga
+    case oledPainel    = 0x31
+    case oledGrafico   = 0x32
+    case oledAlternando = 0x33
+    case oledAvisosDesl = 0x38
+    case oledAvisosLiga = 0x39
     case modoSWDLiga  = 0x10
     case modoSWDDesl  = 0x11
 }
@@ -96,14 +102,14 @@ final class Conversor: NSObject, ObservableObject {
 
     /// Capacidade nominal da bateria (Ah), usada nas estimativas se não houver medida.
     @Published var nominalAh: Double = UserDefaults.standard.object(forKey: "nominalAh") as? Double ?? 4.0 {
-        didSet { UserDefaults.standard.set(nominalAh, forKey: "nominalAh") }
+        didSet { UserDefaults.standard.set(nominalAh, forKey: "nominalAh"); enviarCapacidade() }
     }
     /// Capacidade medida num teste (Wh) e se ela deve ser usada nas estimativas.
     @Published var capacidadeMedidaWh: Double? = Conversor.medidaSalva() {
-        didSet { UserDefaults.standard.set(capacidadeMedidaWh ?? 0, forKey: "medidaWh") }
+        didSet { UserDefaults.standard.set(capacidadeMedidaWh ?? 0, forKey: "medidaWh"); enviarCapacidade() }
     }
     @Published var usarMedida: Bool = UserDefaults.standard.bool(forKey: "usarMedida") {
-        didSet { UserDefaults.standard.set(usarMedida, forKey: "usarMedida") }
+        didSet { UserDefaults.standard.set(usarMedida, forKey: "usarMedida"); enviarCapacidade() }
     }
     @Published var avisos: Bool = UserDefaults.standard.object(forKey: "avisos") as? Bool ?? true {
         didSet {
@@ -182,6 +188,21 @@ final class Conversor: NSObject, ObservableObject {
             return
         }
         p.writeValue(Data([c.rawValue]), for: ch, type: .withResponse)
+    }
+
+    /// Manda a capacidade da bateria (Wh) ao ESP32, para o tempo restante no OLED (v5.2).
+    /// Firmware antigo ignora o comando 0x40.
+    func enviarCapacidade() {
+        guard let p = peripheral, let ch = cmdChar else { return }
+        let wh = UInt16(max(0, min(65535, capacidadeWh.rounded())))
+        p.writeValue(Data([0x40, UInt8(wh & 0xFF), UInt8(wh >> 8)]), for: ch, type: .withResponse)
+    }
+
+    /// Modo do OLED a partir do número (0 nada, 1 painel, 2 gráfico, 3 alternando).
+    func definirOled(_ modo: Int) {
+        let cmds: [Comando] = [.oledNada, .oledPainel, .oledGrafico, .oledAlternando]
+        guard cmds.indices.contains(modo) else { return }
+        enviar(cmds[modo])
     }
 
     /// Pede o modo atualização: o ESP32 reinicia e abre a rede "DW-USBC-OTA" por 5 min.
@@ -521,7 +542,7 @@ extension Conversor: CBCentralManagerDelegate, CBPeripheralDelegate {
     func peripheral(_ p: CBPeripheral, didDiscoverCharacteristicsFor s: CBService,
                     error: Error?) {
         for ch in s.characteristics ?? [] {
-            if ch.uuid == cmdUUID { cmdChar = ch }
+            if ch.uuid == cmdUUID { cmdChar = ch; enviarCapacidade() }
             if ch.uuid == telUUID {
                 p.setNotifyValue(true, for: ch)
                 p.readValue(for: ch)

@@ -31,6 +31,16 @@ struct Telemetria: Equatable {
     var u2Reinicios: Int? = nil
     /// Motivo do último reset do U2 e reinícios quentes (U2 v3.2 + ESP32 v5). nil = sem a informação.
     var u2Partida: Int? = nil
+    /// OLED do ESP32 (v5.2): 0 nada, 1 painel, 2 gráfico, 3 alternando. nil = ESP32 antigo.
+    var oledModo: Int? = nil
+    var oledAvisos: Bool? = nil
+    /// Diagnóstico dos fios 3 e 4 (v5.2): bits 0/1 bordas nos últimos 2 s, 2/3 já vistas, 4 último sono só pelo relógio.
+    var diag: Int? = nil
+    var fio3Agora: Bool { (diag ?? 0) & 0x01 != 0 }
+    var fio4Agora: Bool { (diag ?? 0) & 0x02 != 0 }
+    var fio3Visto: Bool { (diag ?? 0) & 0x04 != 0 }
+    var fio4Visto: Bool { (diag ?? 0) & 0x08 != 0 }
+    var ultimoSonoSoRelogio: Bool { (diag ?? 0) & 0x10 != 0 }
     /// Reinícios do U2 sem perder a % e os contadores (watchdog, pino ou comando).
     var u2ReiniciosQuentes: Int? { u2Partida.map { $0 >> 8 } }
     /// Texto do motivo do último reset do U2.
@@ -124,6 +134,11 @@ struct Telemetria: Equatable {
         t.uptimeU2 = u32(48)
         t.vadc = Double(u16(52)) / 1000
         t.idadeMs = u16(56)
+        if b.count >= 60 {                       // ESP32 v5.2
+            t.oledModo = Int(b[58] & 0x03)
+            t.oledAvisos = b[58] & 0x80 != 0
+            t.diag = Int(b[59])
+        }
         return t
     }
 }
