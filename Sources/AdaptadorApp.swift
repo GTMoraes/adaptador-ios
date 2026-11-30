@@ -126,6 +126,7 @@ struct FaixaConexao: View {
         if conv.dormindo && conv.conexao != .conectado { return .indigo }
         switch conv.conexao {
         case .conectado: return (conv.tel?.dadosFrescos ?? false) ? .green : .yellow
+        case .internet: return conv.statusRemoto == "offline" ? .orange : .teal
         case .conectando, .procurando: return .yellow
         case .bluetoothDesligado: return .red
         }
@@ -141,6 +142,11 @@ struct FaixaConexao: View {
             return s
         }
         var s = conv.conexao.rotulo
+        if conv.conexao == .internet {
+            if conv.statusRemoto == "offline" { return s + " · o adaptador saiu da internet (últimos números)" }
+            if let u = conv.ultimoPacote { s += " · há \(Int(agora.timeIntervalSince(u)))s" }
+            return s
+        }
         if conv.conexao == .conectado, let t = conv.tel {
             if t.modoSWD { s += " · modo SWD (sem dados do U2)" }
             else if !t.dadosFrescos { s += " · sem dados do U2" }

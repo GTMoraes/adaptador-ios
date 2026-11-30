@@ -45,6 +45,36 @@ struct Telemetria: Equatable {
     var sonoFios: Int? = nil
     /// ESP32 v8.1: duração do último sono (s).
     var sonoDuracaoS: Int? = nil
+    /// ESP32 v9: Wi-Fi (bytes 84–97). nil = ESP32 sem Wi-Fi.
+    var wifi: Int? = nil
+    var wifiRede: Int? = nil
+    var wifiRSSI = 0
+    var apClientes = 0
+    var apMinRestantes = 0
+    var apMin = 60
+    var wifiCfgVersao = 0
+    var ip = ""
+    var mqttErro = 0
+    var heapKb = 0
+    /// 0 desligado, 1 procurando/conectando, 2 na rede, 3 rede própria.
+    var wifiModo: Int { (wifi ?? 0) & 3 }
+    var mqttConectado: Bool { (wifi ?? 0) & 4 != 0 }
+    var horaCerta: Bool { (wifi ?? 0) & 8 != 0 }
+    var usaRedes: Bool { (wifi ?? 0) & 16 != 0 }
+    var redePropriaLigada: Bool { (wifi ?? 0) & 32 != 0 }
+    var mqttPausado: Bool { (wifi ?? 0) & 64 != 0 }
+    var mqttSemSenha: Bool { (wifi ?? 0) & 128 != 0 }
+    var mqttErroTexto: String? {
+        switch mqttErro {
+        case 1: return "falta a senha"
+        case 2: return "usuário ou senha recusados"
+        case 3: return "sem memória para a conexão segura"
+        case 4: return "não achou o servidor"
+        case 5: return "erro na conexão segura (certificado?)"
+        case 6: return "a conexão caiu"
+        default: return nil
+        }
+    }
     var sonoSemFiosVezes: Int { (sonoFios ?? 0) >> 4 }
     /// Por que o último sono foi só pelo relógio, em palavras.
     var sonoMotivo: String? {
@@ -232,6 +262,18 @@ struct Telemetria: Equatable {
         if b.count >= 84 {                       // ESP32 v8.1: sono
             t.sonoFios = Int(b[82])
             t.sonoDuracaoS = b[83] == 0 ? nil : Int(b[83]) * 15
+        }
+        if b.count >= 98 {                       // ESP32 v9: Wi-Fi
+            t.wifi = Int(b[84])
+            t.wifiRede = b[85] == 255 ? nil : Int(b[85])
+            t.wifiRSSI = Int(Int8(bitPattern: b[86]))
+            t.apClientes = Int(b[87])
+            t.apMinRestantes = Int(b[88])
+            t.apMin = Int(b[89])
+            t.wifiCfgVersao = u16(90)
+            t.ip = b[92] == 0 ? "" : "\(b[92]).\(b[93]).\(b[94]).\(b[95])"
+            t.mqttErro = Int(b[96])
+            t.heapKb = Int(b[97])
         }
         return t
     }

@@ -15,6 +15,7 @@ struct AjustesView: View {
         NavigationStack {
             Form {
                 bateria
+                wifi
                 telaDoConversor
                 ventoinha
                 contadores
@@ -29,7 +30,7 @@ struct AjustesView: View {
             .navigationTitle("Ajustes")
         }
         // v8.1: com os Ajustes na tela, o ESP32 não dorme (dá tempo de atualizar sem nada ligado)
-        .task(id: fase == .active && conv.conexao == .conectado) {
+        .task(id: fase == .active && (conv.conexao == .conectado || conv.conexao == .internet)) {
             guard fase == .active else { return }
             while !Task.isCancelled {
                 conv.manterAcordado()
@@ -50,6 +51,18 @@ struct AjustesView: View {
         } footer: {
             Text("Usada na porcentagem pela energia (ESP32 v8), na energia restante e no tempo do painel. "
                  + "Com o ESP32 antigo, a porcentagem vem da tensão e não depende disto.")
+        }
+    }
+
+    private var wifi: some View {
+        Section {
+            NavigationLink {
+                WifiView()
+            } label: {
+                LabeledContent("Wi-Fi e internet", value: conv.resumoWifi)
+            }
+        } footer: {
+            Text("Redes do adaptador, rede própria aberta e acesso pela internet (batt.frx9.com). ESP32 v9.")
         }
     }
 

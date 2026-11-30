@@ -81,6 +81,8 @@ app-ios/                          ← esta pasta é o repositório
 │   ├── AdaptadorApp.swift        entrada, abas e peças de tela
 │   ├── Telemetria.swift          pacote BLE de 58 bytes, estados, formatação
 │   ├── Conversor.swift           Bluetooth, histórico, estimativas, teste de capacidade, envio dos avisos
+│   ├── Remoto.swift              v9: MQTT por WebSocket (wss://mqtt.frx9.com) e senhas no Keychain
+│   ├── WifiAdaptador.swift       v9: redes, rede própria e acesso pela internet (Ajustes › Wi-Fi e internet)
 │   ├── Alertas.swift             regras dos avisos (o que vira notificação e quando)
 │   ├── AtividadeAoVivo.swift     cria, atualiza e encerra a Live Activity
 │   ├── PainelView.swift
@@ -157,7 +159,7 @@ demanda, por exemplo para renovar os 90 dias do TestFlight.
 ## Protocolo (resumo; detalhes em ../esp32/FASE2.md)
 
 - Serviço `a1d50001-7c3e-4b8a-9d2f-5e6c0b4a3d21`, anunciado como `DW-USBC`.
-- `a1d50002`: read + notify, 1 vez por segundo, pacote binário v1 (58 bytes; 68 no ESP32 v7, 82 na v8, 84 na v8.1).
+- `a1d50002`: read + notify, 1 vez por segundo, pacote binário v1 (58 bytes; 68 no ESP32 v7, 82 na v8, 84 na v8.1, 98 na v9).
 - `a1d50003`: write, 1 byte (e alguns com parâmetros; o texto vai em pedaços `60`/`61`/`62`, ver FASE2.md).
   - `01` alterna a tela, `02` acende, `03` apaga;
   - `04` zera a energia, `05` marca bateria cheia, `06` reinicia a telinha (U2);

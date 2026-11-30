@@ -8,6 +8,8 @@ enum Conexao: Equatable {
     case procurando
     case conectando
     case conectado
+    /// v9: sem Bluetooth, pelo MQTT (wss://mqtt.frx9.com).
+    case internet
 
     var rotulo: String {
         switch self {
@@ -15,6 +17,7 @@ enum Conexao: Equatable {
         case .procurando:         return "Procurando o conversor…"
         case .conectando:         return "Conectando…"
         case .conectado:          return "Conectado"
+        case .internet:           return "Pela internet"
         }
     }
 }
@@ -40,6 +43,7 @@ enum Comando: UInt8 {
     case ventDesligada = 0x43   // v8: desligada (liga mesmo assim a partir de 4 A)
     case gravarU2v33   = 0x47   // v8: o ESP32 grava o U2 v3.3 pelo SWD
     case voltarU2v32   = 0x48   // v8: o ESP32 volta o U2 para a v3.2
+    // 0x70–0x7F: configuração do Wi-Fi (v9), só pelo Bluetooth — ver WifiAdaptador.swift
     case ficarAcordado = 0x49   // v8.1: o ESP32 não dorme por 90 s (Ajustes abertos)
     case oledAvisosDesl = 0x38
     case oledAvisosLiga = 0x39
@@ -121,6 +125,30 @@ final class Conversor: NSObject, ObservableObject {
     // MARK: Estado publicado
 
     @Published private(set) var conexao: Conexao = .procurando
+    /// v9: conexão pela internet (MQTT), usada quando o Bluetooth não está conectado.
+    @Published private(set) var remotoEstado: Remoto.Estado = .desligado
+    /// v9: último {"estado": ...} do adaptador no MQTT ("ativo", "dormindo", "offline").
+    @Published private(set) var statusRemoto: String?
+    @Published var usarInternet: Bool = UserDefaults.standard.object(forKey: "usarInternet") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(usarInternet, forKey: "usarInternet"); avaliaRemoto() }
+    }
+    @Published var mqttURL: String = UserDefaults.standard.string(forKey: "mqttURL") ?? "wss://mqtt.frx9.com" {
+        didSet { UserDefaults.standard.set(mqttURL, forKey: "mqttURL") }
+    }
+    @Published var mqttUsuario: String = UserDefaults.standard.string(forKey: "mqttUsuario") ?? "adaptador" {
+        didSet { UserDefaults.standard.set(mqttUsuario, forKey: "mqttUsuario") }
+    }
+    /// v9: redes, rede própria e versão da configuração do Wi-Fi do adaptador (senhas no Keychain).
+    @Published var wifiCfg: ConfigWifi = ConfigWifi.salva() {
+        didSet { if let d = try? JSONEncoder().encode(wifiCfg) { UserDefaults.standard.set(d, forKey: "wifiCfg") } }
+    }
+    let remoto = Remoto()
+    private(set) var bleConectado = false
+    private var conexaoBLE: Conexao = .procurando
+    private var bleCaiuEm: Date? = Date()
+    private var remotoTentouEm: Date?
+    private var emPrimeiroPlano = true
+    var wifiEnviadaEm: Date?
     @Published private(set) var tel: Telemetria?
     @Published private(set) var ultimoPacote: Date?
     @Published private(set) var historico: [Amostra] = []
@@ -247,8 +275,19 @@ final class Conversor: NSObject, ObservableObject {
         motor.prefs = prefsAlertas
         UNUserNotificationCenter.current().delegate = Notificador.shared
         central = CBCentralManager(delegate: self, queue: .main)
+        remoto.aoMudar = { [weak self] e in self?.remotoMudou(e) }
+        remoto.aoReceberTel = { [weak self] d, vivo in self?.recebeuRemoto(d, aoVivo: vivo) }
+        remoto.aoReceberStatus = { [weak self] j, vivo in self?.recebeuStatusRemoto(j, aoVivo: vivo) }
+        let nc = NotificationCenter.default
+        nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.emPrimeiroPlano = false; self?.avaliaRemoto() }
+        }
+        nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.emPrimeiroPlano = true; self?.avaliaRemoto() }
+        }
         relogio = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             Task { @MainActor in
+                self?.avaliaRemoto()
                 self?.verificaSilencio()
                 AtividadeAoVivo.shared.verifica()
             }
@@ -257,26 +296,37 @@ final class Conversor: NSObject, ObservableObject {
 
     // MARK: Comandos
 
+    /// Manda um comando pelo Bluetooth ou, sem ele, pela internet (v9). false = sem caminho.
+    @discardableResult
+    private func escreve(_ d: Data) -> Bool {
+        if escreveBLE(d) { return true }
+        if remoto.estado == .conectado { remoto.publica(d); return true }
+        return false
+    }
+
+    /// Só pelo Bluetooth (configuração do Wi-Fi, atualização).
+    @discardableResult
+    func escreveBLE(_ d: Data) -> Bool {
+        guard bleConectado, let p = peripheral, let ch = cmdChar, p.state == .connected else { return false }
+        p.writeValue(d, for: ch, type: .withResponse)
+        return true
+    }
+
     func enviar(_ c: Comando) {
-        guard let p = peripheral, let ch = cmdChar else {
-            erro = "Sem conexão com o conversor."
-            return
-        }
-        p.writeValue(Data([c.rawValue]), for: ch, type: .withResponse)
+        if !escreve(Data([c.rawValue])) { erro = "Sem conexão com o conversor." }
     }
 
     /// v8.1: enquanto os Ajustes estão abertos, o ESP32 não dorme (sem aviso de erro se não houver conexão).
     func manterAcordado() {
-        guard conexao == .conectado, let p = peripheral, let ch = cmdChar else { return }
-        p.writeValue(Data([Comando.ficarAcordado.rawValue]), for: ch, type: .withResponse)
+        guard conexao == .conectado || conexao == .internet else { return }
+        escreve(Data([Comando.ficarAcordado.rawValue]))
     }
 
     /// Manda a capacidade da bateria (Wh) ao ESP32, para o tempo restante no OLED (v5.2).
     /// Firmware antigo ignora o comando 0x40.
     func enviarCapacidade() {
-        guard let p = peripheral, let ch = cmdChar else { return }
         let wh = UInt16(max(0, min(65535, capacidadeWh.rounded())))
-        p.writeValue(Data([0x40, UInt8(wh & 0xFF), UInt8(wh >> 8)]), for: ch, type: .withResponse)
+        escreve(Data([0x40, UInt8(wh & 0xFF), UInt8(wh >> 8)]))
     }
 
     /// Ventoinha: 0 automática, 1 ligada, 2 desligada (ESP32 v8 + U2 v3.3).
@@ -290,16 +340,12 @@ final class Conversor: NSObject, ObservableObject {
 
     /// Intervalo da checagem do ESP32 pelo relógio, em minutos (ESP32 v6).
     func definirIntervalo(_ minutos: Int) {
-        guard let p = peripheral, let ch = cmdChar, (1...60).contains(minutos) else { return }
-        p.writeValue(Data([0x50, UInt8(minutos)]), for: ch, type: .withResponse)
+        guard (1...60).contains(minutos) else { return }
+        escreve(Data([0x50, UInt8(minutos)]))
     }
 
     private func enviarBytes(_ b: [UInt8]) {
-        guard let p = peripheral, let ch = cmdChar else {
-            erro = "Sem conexão com o conversor."
-            return
-        }
-        p.writeValue(Data(b), for: ch, type: .withResponse)
+        if !escreve(Data(b)) { erro = "Sem conexão com o conversor." }
     }
 
     /// Telas do revezamento (bit0 painel, bit1 gráfico, bit2 energia, bit3 USB-C, bit4 texto)
@@ -325,11 +371,15 @@ final class Conversor: NSObject, ObservableObject {
     /// Manda a imagem do texto em pedaços: 60 (cabeçalho), 61 (dados), 62 (CRC). Um por vez:
     /// o próximo sai quando o ESP32 confirma o anterior.
     func enviarTexto(_ img: ImagemOLED) {
-        guard let p = peripheral, cmdChar != nil, p.state == .connected else {
+        let pedaco: Int
+        if bleConectado, let p = peripheral, cmdChar != nil, p.state == .connected {
+            pedaco = max(20, min(244, p.maximumWriteValueLength(for: .withoutResponse))) - 3
+        } else if remoto.estado == .conectado {
+            pedaco = 180                     // o ESP32 aceita até 200 bytes por mensagem do MQTT
+        } else {
             erro = "Sem conexão com o conversor."
             return
         }
-        let pedaco = max(20, min(244, p.maximumWriteValueLength(for: .withoutResponse))) - 3
         var fila: [Data] = []
         let w = UInt16(img.w), h = UInt16(img.h)
         fila.append(Data([0x60, UInt8(w & 0xFF), UInt8(w >> 8), UInt8(h & 0xFF), UInt8(h >> 8),
@@ -347,7 +397,22 @@ final class Conversor: NSObject, ObservableObject {
         filaTexto = fila
         totalTexto = fila.count
         progressoTexto = 0
-        mandaProximoTexto()
+        if bleConectado { mandaProximoTexto(); return }
+        // pela internet: sem confirmação de cada pedaço; um a cada 80 ms, na ordem
+        Task { @MainActor in
+            while !filaTexto.isEmpty {
+                guard remoto.estado == .conectado else {
+                    filaTexto = []
+                    progressoTexto = nil
+                    erro = "A conexão caiu no meio do envio do texto."
+                    return
+                }
+                remoto.publica(filaTexto.removeFirst())
+                progressoTexto = Double(totalTexto - filaTexto.count) / Double(max(1, totalTexto))
+                try? await Task.sleep(for: .milliseconds(80))
+            }
+            progressoTexto = nil
+        }
     }
 
     private func mandaProximoTexto() {
@@ -372,8 +437,8 @@ final class Conversor: NSObject, ObservableObject {
     /// Pede o modo atualização: o ESP32 reinicia e abre a rede "DW-USBC-OTA" por 5 min.
     /// O PC manda o firmware com o 7-atualizar-sem-fio.bat. Sem aviso de conexão perdida nesse tempo.
     func pedirAtualizacao() {
-        guard peripheral != nil, cmdChar != nil else {
-            erro = "Sem conexão com o conversor."
+        guard bleConectado, peripheral != nil, cmdChar != nil else {
+            erro = "A atualização só pode ser pedida pelo Bluetooth, perto do conversor."
             return
         }
         atualizandoAte = Date().addingTimeInterval(5 * 60 + 30)
@@ -397,15 +462,15 @@ final class Conversor: NSObject, ObservableObject {
     /// Manda a tabela de baterias e a escolha ao ESP32 v8 (`44 N [id Wh Wh mΩ mΩ]×N`, `45 ID`/`45 FF`)
     /// e a capacidade da escolhida ao ESP32 antigo (`40`).
     func enviarPerfis() {
-        guard let p = peripheral, let ch = cmdChar else { return }
+        guard bleConectado || remoto.estado == .conectado else { return }
         var b: [UInt8] = [0x44, UInt8(min(8, perfis.count))]
         for x in perfis.prefix(8) {
             let wh = UInt16(max(1, min(65535, x.capacidadeWh.rounded())))
             let r = UInt16(max(1, min(65535, x.rGuia)))
             b += [UInt8(x.id & 0xFF), UInt8(wh & 0xFF), UInt8(wh >> 8), UInt8(r & 0xFF), UInt8(r >> 8)]
         }
-        p.writeValue(Data(b), for: ch, type: .withResponse)
-        p.writeValue(Data([0x45, UInt8((perfilFixo ?? 0xFF) & 0xFF)]), for: ch, type: .withResponse)
+        escreve(Data(b))
+        escreve(Data([0x45, UInt8((perfilFixo ?? 0xFF) & 0xFF)]))
         enviarCapacidade()
     }
 
@@ -692,6 +757,8 @@ final class Conversor: NSObject, ObservableObject {
         }
         erro = nil
         tel = t
+        if bleConectado { statusRemoto = nil }
+        verificaWifi(t)
         if let b = t.histUltimo { Historico.shared.verificaNovo(b) }
         aprendeResistencia(t)
         ultimoPacote = Date()
@@ -789,6 +856,71 @@ final class Conversor: NSObject, ObservableObject {
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["conexao"])
     }
 
+    // MARK: Internet (v9)
+
+    private func atualizaConexao() {
+        let c: Conexao = !bleConectado && remotoEstado == .conectado ? .internet : conexaoBLE
+        if c != conexao { conexao = c }
+    }
+
+    var temSenhaMQTT: Bool { Chaveiro.le("mqttSenha") != nil }
+
+    /// Sem Bluetooth há 5 s, com o app aberto e a senha salva: entra pela internet.
+    func avaliaRemoto() {
+        let quer = usarInternet && emPrimeiroPlano && !bleConectado && temSenhaMQTT
+            && Date().timeIntervalSince(bleCaiuEm ?? .distantPast) > 5
+        switch remoto.estado {
+        case .desligado, .erro:
+            if quer, Date().timeIntervalSince(remotoTentouEm ?? .distantPast) > 10,
+               let url = URL(string: mqttURL.trimmingCharacters(in: .whitespaces)) {
+                remotoTentouEm = Date()
+                remoto.conecta(url: url, usuario: mqttUsuario, senha: Chaveiro.le("mqttSenha") ?? "")
+            }
+        case .conectando, .conectado:
+            if !quer { remoto.desconecta() }
+        }
+    }
+
+    /// Botão "conectar agora" dos Ajustes (sem esperar os 10 s entre tentativas).
+    func reconectarRemoto() {
+        remotoTentouEm = nil
+        if case .erro = remoto.estado { remoto.desconecta() }
+        avaliaRemoto()
+    }
+
+    private func remotoMudou(_ e: Remoto.Estado) {
+        remotoEstado = e
+        if e != .conectado { statusRemoto = nil }
+        if e == .conectado { cancelaAvisoDeConexao() }
+        atualizaConexao()
+    }
+
+    private func recebeuRemoto(_ d: Data, aoVivo: Bool) {
+        guard !bleConectado else { return }
+        if aoVivo {
+            recebeu(d)
+        } else if let t = Telemetria.parse(d) {
+            // retido: o último estado guardado no broker (pode ser antigo). Só mostra; não entra
+            // no gráfico, nos avisos nem no teste de capacidade.
+            tel = t
+            dormindo = t.vaiDormir
+        }
+    }
+
+    private func recebeuStatusRemoto(_ j: [String: Any], aoVivo: Bool) {
+        guard !bleConectado else { return }
+        let e = j["estado"] as? String
+        statusRemoto = e
+        if e == "dormindo" {
+            dormindo = true
+            if let h = (j["hora"] as? NSNumber)?.doubleValue, h > 1_600_000_000 {
+                ultimoPacote = Date(timeIntervalSince1970: h)
+            }
+        } else if e == "ativo" {
+            dormindo = tel?.vaiDormir ?? false
+        }
+    }
+
     // MARK: Persistência
 
     private func carregaPersistido() {
@@ -825,11 +957,13 @@ extension Conversor: CBCentralManagerDelegate, CBPeripheralDelegate {
 
     func centralManagerDidUpdateState(_ c: CBCentralManager) {
         if c.state == .poweredOn {
-            conexao = .procurando
+            conexaoBLE = .procurando
             c.scanForPeripherals(withServices: [svcUUID])
         } else {
-            conexao = .bluetoothDesligado
+            conexaoBLE = .bluetoothDesligado
+            bleConectado = false
         }
+        atualizaConexao()
     }
 
     func centralManager(_ c: CBCentralManager, didDiscover p: CBPeripheral,
@@ -837,12 +971,14 @@ extension Conversor: CBCentralManagerDelegate, CBPeripheralDelegate {
         c.stopScan()
         peripheral = p
         p.delegate = self
-        conexao = .conectando
+        conexaoBLE = .conectando
+        atualizaConexao()
         c.connect(p)
     }
 
     func centralManager(_ c: CBCentralManager, didConnect p: CBPeripheral) {
-        conexao = .conectando
+        conexaoBLE = .conectando
+        atualizaConexao()
         p.discoverServices([svcUUID])
     }
 
@@ -856,7 +992,10 @@ extension Conversor: CBCentralManagerDelegate, CBPeripheralDelegate {
             erro = "A conexão caiu no meio do envio do texto."
         }
         Historico.shared.desconectou()
-        conexao = .procurando
+        bleConectado = false
+        bleCaiuEm = Date()
+        conexaoBLE = .procurando
+        atualizaConexao()
         desconectouEm = Date()
         agendaAvisoDeConexao()
         ativ.semConexao()
@@ -867,7 +1006,8 @@ extension Conversor: CBCentralManagerDelegate, CBPeripheralDelegate {
     func centralManager(_ c: CBCentralManager, didFailToConnect p: CBPeripheral,
                         error: Error?) {
         peripheral = nil
-        conexao = .procurando
+        conexaoBLE = .procurando
+        atualizaConexao()
         c.scanForPeripherals(withServices: [svcUUID])
     }
 
@@ -882,7 +1022,12 @@ extension Conversor: CBCentralManagerDelegate, CBPeripheralDelegate {
     func peripheral(_ p: CBPeripheral, didDiscoverCharacteristicsFor s: CBService,
                     error: Error?) {
         for ch in s.characteristics ?? [] {
-            if ch.uuid == cmdUUID { cmdChar = ch; enviarPerfis() }
+            if ch.uuid == cmdUUID {
+                cmdChar = ch
+                bleConectado = true          // antes do enviarPerfis: ele escreve pelo Bluetooth
+                remoto.desconecta()
+                enviarPerfis()
+            }
             if ch.uuid == histUUID {
                 histChar = ch
                 p.setNotifyValue(true, for: ch)     // o histórico começa quando a assinatura confirmar
@@ -892,7 +1037,10 @@ extension Conversor: CBCentralManagerDelegate, CBPeripheralDelegate {
                 p.readValue(for: ch)
             }
         }
-        conexao = .conectado
+        bleConectado = true
+        conexaoBLE = .conectado
+        remoto.desconecta()                  // perto: o Bluetooth manda
+        atualizaConexao()
         cancelaAvisoDeConexao()
     }
 
