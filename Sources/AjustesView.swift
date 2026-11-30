@@ -3,6 +3,7 @@ import SwiftUI
 struct AjustesView: View {
     @EnvironmentObject var conv: Conversor
     @EnvironmentObject var ativ: AtividadeAoVivo
+    @Environment(\.scenePhase) private var fase
     @State private var confirmarZerar = false
     @State private var confirmarReinicio = false
     @State private var confirmarAtualizacao = false
@@ -26,6 +27,14 @@ struct AjustesView: View {
                 sobre
             }
             .navigationTitle("Ajustes")
+        }
+        // v8.1: com os Ajustes na tela, o ESP32 não dorme (dá tempo de atualizar sem nada ligado)
+        .task(id: fase == .active && conv.conexao == .conectado) {
+            guard fase == .active else { return }
+            while !Task.isCancelled {
+                conv.manterAcordado()
+                try? await Task.sleep(for: .seconds(30))
+            }
         }
     }
 

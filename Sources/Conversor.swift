@@ -40,6 +40,7 @@ enum Comando: UInt8 {
     case ventDesligada = 0x43   // v8: desligada (liga mesmo assim a partir de 4 A)
     case gravarU2v33   = 0x47   // v8: o ESP32 grava o U2 v3.3 pelo SWD
     case voltarU2v32   = 0x48   // v8: o ESP32 volta o U2 para a v3.2
+    case ficarAcordado = 0x49   // v8.1: o ESP32 não dorme por 90 s (Ajustes abertos)
     case oledAvisosDesl = 0x38
     case oledAvisosLiga = 0x39
     case modoSWDLiga  = 0x10
@@ -262,6 +263,12 @@ final class Conversor: NSObject, ObservableObject {
             return
         }
         p.writeValue(Data([c.rawValue]), for: ch, type: .withResponse)
+    }
+
+    /// v8.1: enquanto os Ajustes estão abertos, o ESP32 não dorme (sem aviso de erro se não houver conexão).
+    func manterAcordado() {
+        guard conexao == .conectado, let p = peripheral, let ch = cmdChar else { return }
+        p.writeValue(Data([Comando.ficarAcordado.rawValue]), for: ch, type: .withResponse)
     }
 
     /// Manda a capacidade da bateria (Wh) ao ESP32, para o tempo restante no OLED (v5.2).
