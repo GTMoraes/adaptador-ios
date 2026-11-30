@@ -1064,9 +1064,10 @@ extension Conversor: CBCentralManagerDelegate, CBPeripheralDelegate {
     func peripheral(_ p: CBPeripheral, didUpdateValueFor ch: CBCharacteristic,
                     error: Error?) {
         guard let d = ch.value else { return }
+        // v9: a lista de redes vem pelo canal do histórico (10/11/12); tem de ser vista antes do histórico
+        if ch.uuid == histUUID, let t = d.first, (0x10...0x12).contains(t) { recebeuRedes(d); return }
         if ch.uuid == histUUID { Historico.shared.recebeu(d); return }
         if ch.uuid == wifiUUID { recebeuRedes(d); return }
-        if ch.uuid == histUUID, let t = d.first, (0x10...0x12).contains(t) { recebeuRedes(d); return }   // v9: redes
         guard ch.uuid == telUUID else { return }
         recebeu(d)
     }
