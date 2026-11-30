@@ -93,9 +93,15 @@ struct PainelView: View {
     private func selos(_ t: Telemetria) -> some View {
         HStack(spacing: 8) {
             if t.ventoinha { Selo(texto: "Ventoinha", icone: "fanblades.fill", cor: .cyan) }
-            Selo(texto: t.telaLigada ? "Tela acesa" : "Tela apagada",
-                 icone: t.telaLigada ? "display" : "display.trianglebadge.exclamationmark",
-                 cor: t.telaLigada ? .yellow : .gray)
+            // tocar alterna a tela do conversor (como o botão dele)
+            Button { conv.enviar(.alternarTela) } label: {
+                Selo(texto: t.telaLigada ? "Tela acesa" : "Tela apagada",
+                     icone: t.telaLigada ? "display" : "display.trianglebadge.exclamationmark",
+                     cor: t.telaLigada ? .yellow : .gray)
+            }
+            .buttonStyle(.plain)
+            .sensoryFeedback(.selection, trigger: t.telaLigada)
+            .accessibilityHint("Toque para \(t.telaLigada ? "apagar" : "acender") a tela do conversor")
             if t.cargaCompleta { Selo(texto: "Carga completa", icone: "checkmark.circle.fill", cor: .green) }
             if !t.dadosFrescos { Selo(texto: "Dados antigos", icone: "clock.badge.exclamationmark", cor: .orange) }
         }
