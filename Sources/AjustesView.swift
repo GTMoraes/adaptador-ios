@@ -16,6 +16,7 @@ struct AjustesView: View {
                 avisos
                 liveActivity
                 telinhaESP32
+                checagem
                 gravacao
                 atualizacaoESP32
                 sobre
@@ -82,6 +83,14 @@ struct AjustesView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
+            if let r = conv.tel?.oledResponde {
+                Label(r ? "A tela respondeu ao ESP32" : "A tela não respondeu ao ESP32",
+                      systemImage: r ? "checkmark.circle" : "exclamationmark.triangle")
+                    .foregroundStyle(r ? Color.green : Color.orange)
+                Button { conv.enviar(.oledTeste) } label: {
+                    Label("Testar a tela (tudo aceso por 15 s)", systemImage: "rectangle.inset.filled")
+                }
+            }
         } header: {
             Text("Tela do ESP32 (OLED)")
         } footer: {
@@ -94,6 +103,29 @@ struct AjustesView: View {
             }
         }
         .disabled(conv.tel?.oledModo == nil)
+    }
+
+    private var checagem: some View {
+        Section {
+            Picker("Checagem pelo relógio", selection: Binding(
+                get: { conv.tel?.intervaloMin ?? 2 },
+                set: { conv.definirIntervalo($0) })) {
+                Text("1 min").tag(1)
+                Text("2 min").tag(2)
+                Text("5 min").tag(5)
+                Text("15 min").tag(15)
+                Text("30 min").tag(30)
+            }
+            .disabled(conv.tel?.intervaloMin == nil)
+        } header: {
+            Text("Sono do ESP32")
+        } footer: {
+            Text(conv.tel?.intervaloMin == nil
+                 ? "Precisa do ESP32 v6 (atualize por Wi-Fi)."
+                 : "Dormindo, o ESP32 acorda nesse intervalo para ver se começou uma carga ou descarga "
+                   + "(além do botão e do carregador, pelos fios 3 e 4). Cada checagem dura ~1,5 s: "
+                   + "a cada 2 min, ~1% da bateria em duas semanas; a cada 30 min, quase nada.")
+        }
     }
 
     private var atualizacaoESP32: some View {

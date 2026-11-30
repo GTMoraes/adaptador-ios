@@ -41,6 +41,11 @@ struct Telemetria: Equatable {
     var fio3Visto: Bool { (diag ?? 0) & 0x04 != 0 }
     var fio4Visto: Bool { (diag ?? 0) & 0x08 != 0 }
     var ultimoSonoSoRelogio: Bool { (diag ?? 0) & 0x10 != 0 }
+    /// ESP32 v6.1: a tela (OLED) respondeu no I2C na partida? nil = firmware sem o teste.
+    var oledResponde: Bool? { (diag ?? 0) & 0x20 != 0 ? (diag ?? 0) & 0x40 != 0 : nil }
+    /// ESP32 v6: intervalo da checagem pelo relógio (min) e byte baixo do último registro do histórico.
+    var intervaloMin: Int? = nil
+    var histUltimo: UInt8? = nil
     /// Reinícios do U2 sem perder a % e os contadores (watchdog, pino ou comando).
     var u2ReiniciosQuentes: Int? { u2Partida.map { $0 >> 8 } }
     /// Texto do motivo do último reset do U2.
@@ -138,6 +143,10 @@ struct Telemetria: Equatable {
             t.oledModo = Int(b[58] & 0x03)
             t.oledAvisos = b[58] & 0x80 != 0
             t.diag = Int(b[59])
+        }
+        if b.count >= 62 {                       // ESP32 v6
+            t.intervaloMin = Int(b[60])
+            t.histUltimo = b[61]
         }
         return t
     }

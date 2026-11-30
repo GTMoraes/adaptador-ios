@@ -23,6 +23,8 @@ struct RaizView: View {
         TabView {
             PainelView()
                 .tabItem { Label("Painel", systemImage: "gauge.medium") }
+            HistoricoView()
+                .tabItem { Label("Histórico", systemImage: "clock.arrow.circlepath") }
             CapacidadeView()
                 .tabItem { Label("Capacidade", systemImage: "battery.100percent") }
             AjustesView()

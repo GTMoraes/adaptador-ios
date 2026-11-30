@@ -35,6 +35,12 @@ SwiftUI + CoreBluetooth + Swift Charts, sem dependências. iOS 17 ou mais novo, 
     um toque abre o app e ela começa;
   - ao terminar, mostra o resumo ("Entregou 12 Wh em 40 min") e some 5 min depois (ajustável), mesmo com o ESP32
     já dormindo; 10 min sem conexão também encerra; renovada ao abrir o app depois de 7 h.
+- **Histórico** (ESP32 v6):
+  - cada minuto de carga ou descarga, baixado do ESP32 e guardado no iPhone;
+  - gráfico dos últimos 14 dias e totais de hoje, 7 dias, 30 dias e tudo;
+  - cada dia com o gráfico por hora e as sessões, e cada sessão com a curva minuto a minuto;
+  - cargas sem data ficam na ordem certa, e você define a data no app;
+  - exporta CSV.
 - **Ajustes:**
   - capacidade nominal;
   - acender, apagar e alternar a tela do conversor; reiniciar a telinha se ela travar;

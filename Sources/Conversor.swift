@@ -32,6 +32,7 @@ enum Comando: UInt8 {
     case oledPainel    = 0x31
     case oledGrafico   = 0x32
     case oledAlternando = 0x33
+    case oledTeste     = 0x34   // v6.1: tela toda acesa por 15 s, para ver se o OLED funciona
     case oledAvisosDesl = 0x38
     case oledAvisosLiga = 0x39
     case modoSWDLiga  = 0x10
@@ -155,6 +156,8 @@ final class Conversor: NSObject, ObservableObject {
     private let svcUUID = CBUUID(string: "A1D50001-7C3E-4B8A-9D2F-5E6C0B4A3D21")
     private let telUUID = CBUUID(string: "A1D50002-7C3E-4B8A-9D2F-5E6C0B4A3D21")
     private let cmdUUID = CBUUID(string: "A1D50003-7C3E-4B8A-9D2F-5E6C0B4A3D21")
+    private let histUUID = CBUUID(string: "A1D50004-7C3E-4B8A-9D2F-5E6C0B4A3D21")   // histórico (ESP32 v6)
+    private var histChar: CBCharacteristic?
 
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
@@ -196,6 +199,12 @@ final class Conversor: NSObject, ObservableObject {
         guard let p = peripheral, let ch = cmdChar else { return }
         let wh = UInt16(max(0, min(65535, capacidadeWh.rounded())))
         p.writeValue(Data([0x40, UInt8(wh & 0xFF), UInt8(wh >> 8)]), for: ch, type: .withResponse)
+    }
+
+    /// Intervalo da checagem do ESP32 pelo relógio, em minutos (ESP32 v6).
+    func definirIntervalo(_ minutos: Int) {
+        guard let p = peripheral, let ch = cmdChar, (1...60).contains(minutos) else { return }
+        p.writeValue(Data([0x50, UInt8(minutos)]), for: ch, type: .withResponse)
     }
 
     /// Modo do OLED a partir do número (0 nada, 1 painel, 2 gráfico, 3 alternando).
@@ -361,6 +370,7 @@ final class Conversor: NSObject, ObservableObject {
         }
         erro = nil
         tel = t
+        if let b = t.histUltimo { Historico.shared.verificaNovo(b) }
         ultimoPacote = Date()
         pacotes += 1
         // voltou do modo atualização (pacote chegando 20 s ou mais depois do pedido)
@@ -516,6 +526,8 @@ extension Conversor: CBCentralManagerDelegate, CBPeripheralDelegate {
     func centralManager(_ c: CBCentralManager, didDisconnectPeripheral p: CBPeripheral,
                         error: Error?) {
         cmdChar = nil
+        histChar = nil
+        Historico.shared.desconectou()
         conexao = .procurando
         desconectouEm = Date()
         agendaAvisoDeConexao()
@@ -535,7 +547,7 @@ extension Conversor: CBCentralManagerDelegate, CBPeripheralDelegate {
         p.services?.filter { $0.uuid == svcUUID }.forEach {
             // As duas. Esquecer uma aqui deixa ela nil para sempre.
             // (O workflow de build confere que todo UUID declarado está nesta lista.)
-            p.discoverCharacteristics([telUUID, cmdUUID], for: $0)
+            p.discoverCharacteristics([telUUID, cmdUUID, histUUID], for: $0)
         }
     }
 
@@ -543,6 +555,10 @@ extension Conversor: CBCentralManagerDelegate, CBPeripheralDelegate {
                     error: Error?) {
         for ch in s.characteristics ?? [] {
             if ch.uuid == cmdUUID { cmdChar = ch; enviarCapacidade() }
+            if ch.uuid == histUUID {
+                histChar = ch
+                p.setNotifyValue(true, for: ch)     // o histórico começa quando a assinatura confirmar
+            }
             if ch.uuid == telUUID {
                 p.setNotifyValue(true, for: ch)
                 p.readValue(for: ch)
@@ -554,8 +570,18 @@ extension Conversor: CBCentralManagerDelegate, CBPeripheralDelegate {
 
     func peripheral(_ p: CBPeripheral, didUpdateValueFor ch: CBCharacteristic,
                     error: Error?) {
-        guard ch.uuid == telUUID, let d = ch.value else { return }
+        guard let d = ch.value else { return }
+        if ch.uuid == histUUID { Historico.shared.recebeu(d); return }
+        guard ch.uuid == telUUID else { return }
         recebeu(d)
+    }
+
+    func peripheral(_ p: CBPeripheral, didUpdateNotificationStateFor ch: CBCharacteristic, error: Error?) {
+        guard ch.uuid == histUUID, ch.isNotifying, error == nil else { return }
+        Historico.shared.conectou { [weak p] dado in
+            guard let p, p.state == .connected else { return }
+            p.writeValue(dado, for: ch, type: .withResponse)
+        }
     }
 
     func peripheral(_ p: CBPeripheral, didWriteValueFor ch: CBCharacteristic, error: Error?) {

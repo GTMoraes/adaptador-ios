@@ -1,0 +1,351 @@
+import SwiftUI
+import Charts
+import UniformTypeIdentifiers
+
+/// Histórico de cargas e descargas, baixado do ESP32 (v6) e guardado no iPhone.
+struct HistoricoView: View {
+    @ObservedObject private var hist = Historico.shared
+
+    var body: some View {
+        NavigationStack {
+            List {
+                secaoSync
+                if hist.dias.isEmpty && hist.semData.isEmpty {
+                    Section {
+                        Text("Ainda não há histórico. Com o ESP32 v6, cada minuto de carga ou descarga fica gravado "
+                             + "nele e chega aqui sozinho quando o celular estiver perto.")
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    secaoGrafico
+                    secaoTotais
+                    secaoDias
+                    if !hist.semData.isEmpty { secaoSemData }
+                }
+            }
+            .navigationTitle("Histórico")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    ShareLink(item: CSVHistorico(), preview: SharePreview("Histórico do adaptador (CSV)")) {
+                        Image(systemName: "square.and.arrow.up")
+                    }
+                    .disabled(hist.registros.isEmpty)
+                }
+            }
+            .refreshable { await Historico.shared.pedirStatus() }
+        }
+    }
+
+    // MARK: Seções
+
+    private var secaoSync: some View {
+        Section {
+            HStack(spacing: 12) {
+                Image(systemName: icone)
+                    .foregroundStyle(cor)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(statusTexto)
+                    Text(detalheTexto).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private var icone: String {
+        if !hist.conectado { return "antenna.radiowaves.left.and.right.slash" }
+        return hist.sincronizando ? "arrow.triangle.2.circlepath" : "checkmark.circle.fill"
+    }
+
+    private var cor: Color {
+        if !hist.conectado { return .secondary }
+        return hist.sincronizando ? .orange : .green
+    }
+
+    private var statusTexto: String {
+        if hist.sincronizando { return "Recebendo do ESP32… \(hist.recebidos)" }
+        if hist.conectado { return hist.ultimaSync != nil ? "Em dia com o ESP32" : "Conectado" }
+        return "Sem conexão: mostrando o que já foi baixado"
+    }
+
+    private var detalheTexto: String {
+        var t = "\(hist.registros.count) registros no iPhone"
+        if let a = hist.espMenor, let b = hist.espMaior, b >= a {
+            t += " · \(b - a + 1) no ESP32"
+        }
+        return t
+    }
+
+    private var ultimos14: [DiaHist] {
+        let cal = Calendar.current
+        let limite = cal.date(byAdding: .day, value: -13, to: cal.startOfDay(for: Date())) ?? Date.distantPast
+        return hist.dias.filter { $0.id >= limite }
+    }
+
+    private var secaoGrafico: some View {
+        Section {
+            Chart {
+                ForEach(ultimos14) { d in
+                    BarMark(x: .value("Dia", d.id, unit: .day), y: .value("Wh", d.whBatEntrou))
+                        .foregroundStyle(by: .value("Bateria", "Entrou"))
+                    BarMark(x: .value("Dia", d.id, unit: .day), y: .value("Wh", -d.whBatSaiu))
+                        .foregroundStyle(by: .value("Bateria", "Saiu"))
+                }
+            }
+            .chartForegroundStyleScale(["Entrou": Color.green, "Saiu": Color.orange])
+            .chartYAxis {
+                AxisMarks { v in
+                    AxisGridLine()
+                    AxisValueLabel {
+                        if let x = v.as(Double.self) { Text(String(format: "%.0f", abs(x))) }
+                    }
+                }
+            }
+            .frame(height: 180)
+        } header: {
+            Text("Últimos 14 dias (Wh)")
+        } footer: {
+            Text("Acima da linha, o que entrou na bateria; abaixo, o que saiu.")
+        }
+    }
+
+    private var secaoTotais: some View {
+        Section("Bateria") {
+            linhaTotal("Hoje", hist.totais(ultimosDias: 1))
+            linhaTotal("7 dias", hist.totais(ultimosDias: 7))
+            linhaTotal("30 dias", hist.totais(ultimosDias: 30))
+            linhaTotal("Tudo", hist.totais(ultimosDias: 0))
+        }
+    }
+
+    private func linhaTotal(_ rotulo: String, _ v: (saiu: Double, entrou: Double)) -> some View {
+        HStack {
+            Text(rotulo)
+            Spacer()
+            Text("−" + Fmt.wh(v.saiu)).foregroundStyle(.orange)
+            Text("+" + Fmt.wh(v.entrou)).foregroundStyle(.green)
+        }
+        .monospacedDigit()
+    }
+
+    private var secaoDias: some View {
+        Section("Dias") {
+            ForEach(hist.dias) { d in
+                NavigationLink {
+                    DiaView(dia: d)
+                } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(d.id.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)))
+                        HStack(spacing: 10) {
+                            Label(Fmt.wh(d.whBatSaiu), systemImage: "arrow.up.circle")
+                                .foregroundStyle(.orange)
+                            Label(Fmt.wh(d.whBatEntrou), systemImage: "arrow.down.circle")
+                                .foregroundStyle(.green)
+                            Text(d.sessoes.count == 1 ? "1 sessão" : "\(d.sessoes.count) sessões")
+                                .foregroundStyle(.secondary)
+                        }
+                        .font(.caption)
+                    }
+                }
+            }
+        }
+    }
+
+    private var secaoSemData: some View {
+        Section {
+            ForEach(hist.semData) { s in
+                NavigationLink {
+                    SessaoView(sessao: s)
+                } label: {
+                    LinhaSessao(sessao: s)
+                }
+            }
+        } header: {
+            Text("Sem data")
+        } footer: {
+            Text("O ESP32 ligou do zero e o celular não apareceu depois. A ordem está certa. "
+                 + "Toque numa para dizer quando começou: as do mesmo período ganham data junto.")
+        }
+    }
+}
+
+// MARK: - Um dia
+
+struct DiaView: View {
+    let dia: DiaHist
+
+    var body: some View {
+        List {
+            Section {
+                Chart {
+                    ForEach(0..<24, id: \.self) { h in
+                        BarMark(x: .value("Hora", String(format: "%02d", h)), y: .value("Wh", dia.horaEntrou[h]))
+                            .foregroundStyle(by: .value("Bateria", "Entrou"))
+                        BarMark(x: .value("Hora", String(format: "%02d", h)), y: .value("Wh", -dia.horaSaiu[h]))
+                            .foregroundStyle(by: .value("Bateria", "Saiu"))
+                    }
+                }
+                .chartForegroundStyleScale(["Entrou": Color.green, "Saiu": Color.orange])
+                .chartXAxis {
+                    AxisMarks(values: ["00", "06", "12", "18"])
+                }
+                .chartYAxis {
+                    AxisMarks { v in
+                        AxisGridLine()
+                        AxisValueLabel {
+                            if let x = v.as(Double.self) { Text(String(format: "%.0f", abs(x))) }
+                        }
+                    }
+                }
+                .frame(height: 180)
+            } header: {
+                Text("Por hora (Wh)")
+            }
+            Section("Bateria") {
+                Linha(rotulo: "Saiu", valor: Fmt.wh(dia.whBatSaiu))
+                Linha(rotulo: "Entrou", valor: Fmt.wh(dia.whBatEntrou))
+            }
+            Section("USB-C") {
+                Linha(rotulo: "Saiu", valor: Fmt.wh(dia.whCSaiu))
+                Linha(rotulo: "Entrou", valor: Fmt.wh(dia.whCEntrou))
+            }
+            Section("Sessões") {
+                ForEach(dia.sessoes) { s in
+                    NavigationLink {
+                        SessaoView(sessao: s)
+                    } label: {
+                        LinhaSessao(sessao: s)
+                    }
+                }
+            }
+        }
+        .navigationTitle(dia.id.formatted(.dateTime.day().month(.wide)))
+    }
+}
+
+// MARK: - Uma carga ou descarga
+
+struct LinhaSessao: View {
+    let sessao: Sessao
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Image(systemName: sessao.carga ? "bolt.fill" : "powerplug.fill")
+                    .foregroundStyle(sessao.carga ? Color.green : Color.orange)
+                Text(titulo).font(.subheadline.weight(.semibold))
+                Spacer()
+                Text(Fmt.wh(sessao.carga ? sessao.whBatEntrou : sessao.whBatSaiu))
+                    .monospacedDigit()
+            }
+            Text(detalhe).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var titulo: String {
+        let tipo = sessao.carga ? "Carga" : "Descarga"
+        if let i = sessao.inicio { return tipo + " às " + i.formatted(date: .omitted, time: .shortened) }
+        return tipo + " (sem data)"
+    }
+
+    private var detalhe: String {
+        var p: [String] = [Fmt.duracao(TimeInterval(sessao.segundos))]
+        if let a = sessao.socInicio, let b = sessao.socFim { p.append("\(a)% → \(b)%") }
+        p.append("pico " + Fmt.w(sessao.picoW))
+        return p.joined(separator: " · ")
+    }
+}
+
+struct SessaoView: View {
+    let sessao: Sessao
+    @ObservedObject private var hist = Historico.shared
+    @State private var novaData = Date()
+
+    var body: some View {
+        List {
+            Section {
+                Chart {
+                    ForEach(pontos, id: \.minuto) { p in
+                        LineMark(x: .value("Minuto", p.minuto), y: .value("W", p.watts))
+                            .foregroundStyle(sessao.carga ? Color.green : Color.orange)
+                    }
+                }
+                .chartXAxisLabel("minutos")
+                .chartYAxisLabel("W")
+                .frame(height: 180)
+            } header: {
+                Text("Potência na bateria (média de cada minuto)")
+            }
+            Section("Resumo") {
+                Linha(rotulo: "Início", valor: sessao.inicio.map { $0.formatted(date: .abbreviated, time: .shortened) }
+                      ?? "sem data")
+                Linha(rotulo: "Duração", valor: Fmt.duracao(TimeInterval(sessao.segundos)))
+                Linha(rotulo: "Bateria", valor: "−" + Fmt.wh(sessao.whBatSaiu) + " · +" + Fmt.wh(sessao.whBatEntrou))
+                Linha(rotulo: "USB-C", valor: "−" + Fmt.wh(sessao.whCSaiu) + " · +" + Fmt.wh(sessao.whCEntrou))
+                Linha(rotulo: "Carga", valor: "−\(sessao.mahSaiu) mAh · +\(sessao.mahEntrou) mAh")
+                if let a = sessao.socInicio, let b = sessao.socFim {
+                    Linha(rotulo: "Porcentagem", valor: "\(a)% → \(b)%")
+                }
+                Linha(rotulo: "Pico", valor: Fmt.w(sessao.picoW))
+                if let e = eficiencia {
+                    Linha(rotulo: "Eficiência", valor: Fmt.pct(e * 100))
+                }
+            }
+            if !sessao.temData {
+                Section {
+                    DatePicker("Começou em", selection: $novaData)
+                    Button("Definir a data") { hist.definirInicio(sessao, em: novaData) }
+                } header: {
+                    Text("Sem data")
+                } footer: {
+                    Text(janelaTexto)
+                }
+            }
+        }
+        .navigationTitle(sessao.carga ? "Carga" : "Descarga")
+        .onAppear {
+            let j = hist.janela(de: sessao)
+            if let d = j.depoisDe { novaData = d } else if let a = j.antesDe { novaData = a }
+        }
+    }
+
+    private struct Ponto {
+        let minuto: Double
+        let watts: Double
+    }
+
+    private var pontos: [Ponto] {
+        guard let t0 = sessao.registros.first?.inicioT else { return [] }
+        return sessao.registros.map { r in
+            Ponto(minuto: Double(Int(r.t) - Int(t0)) / 60, watts: r.potenciaMedia)
+        }
+    }
+
+    private var eficiencia: Double? {
+        if sessao.carga, sessao.whCEntrou > 0.05 { return min(1, sessao.whBatEntrou / sessao.whCEntrou) }
+        if !sessao.carga, sessao.whBatSaiu > 0.05 { return min(1, sessao.whCSaiu / sessao.whBatSaiu) }
+        return nil
+    }
+
+    private var janelaTexto: String {
+        let j = hist.janela(de: sessao)
+        let f: (Date) -> String = { $0.formatted(date: .abbreviated, time: .shortened) }
+        switch (j.depoisDe, j.antesDe) {
+        case let (a?, b?): return "Pela ordem dos registros, foi depois de \(f(a)) e antes de \(f(b))."
+        case let (a?, nil): return "Pela ordem dos registros, foi depois de \(f(a))."
+        case let (nil, b?): return "Pela ordem dos registros, foi antes de \(f(b))."
+        default: return "Defina quando começou: as outras do mesmo período ganham data junto."
+        }
+    }
+}
+
+/// O CSV é montado só na hora de compartilhar.
+struct CSVHistorico: Transferable {
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: .commaSeparatedText) { _ in
+            let texto = await MainActor.run { Historico.shared.csv() }
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("historico-adaptador.csv")
+            try texto.write(to: url, atomically: true, encoding: .utf8)
+            return SentTransferredFile(url)
+        }
+    }
+}
