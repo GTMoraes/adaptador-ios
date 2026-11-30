@@ -10,6 +10,15 @@ struct RedeWifi: Codable, Identifiable, Equatable {
     var ssid: String
 }
 
+/// Rede que o ESP32 vê (comando 78, característica a1d50005).
+struct RedeVista: Identifiable, Equatable {
+    var id: String { ssid }
+    var ssid: String
+    var rssi: Int
+    var segura: Bool
+    var canal: Int
+}
+
 struct ConfigWifi: Codable, Equatable {
     var redes: [RedeWifi] = []
     var usarRedes = true
@@ -85,6 +94,58 @@ extension Conversor {
         return enviarWifi()
     }
 
+    /// Nome no Bluetooth (comando 7B, só pelo Bluetooth; até 29 bytes). O app acha o adaptador pelo
+    /// serviço, não pelo nome, então trocar não atrapalha a conexão.
+    static let nomeBLEPadrao = "[GT — Powerbank]"
+    var nomeBLE: String { UserDefaults.standard.string(forKey: "nomeBLE") ?? Conversor.nomeBLEPadrao }
+
+    @discardableResult
+    func definirNomeBLE(_ nome: String) -> Bool {
+        let n = nome.trimmingCharacters(in: .whitespaces)
+        let u = Conversor.bytes(n, max: 29)
+        guard !u.isEmpty, escreveBLE(Data([0x7B, UInt8(u.count)] + u)) else { return false }
+        UserDefaults.standard.set(n, forKey: "nomeBLE")
+        return true
+    }
+
+    /// Pede ao ESP32 a lista de redes que ele vê (só pelo Bluetooth). A resposta chega em recebeuRedes.
+    func procurarRedes() {
+        guard wifiChar != nil else {
+            erro = "Para procurar redes, o adaptador precisa estar na v9 e conectado pelo Bluetooth."
+            return
+        }
+        guard escreveBLE(Data([0x78])) else {
+            erro = "Para procurar redes, fique perto do adaptador (Bluetooth)."
+            return
+        }
+        redesChegando = []
+        procurandoRedes = true
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(25))
+            if procurandoRedes { procurandoRedes = false }
+        }
+    }
+
+    func recebeuRedes(_ d: Data) {
+        let b = [UInt8](d)
+        guard let tipo = b.first else { return }
+        switch tipo {
+        case 0x01:
+            guard b.count >= 7, b.count >= 7 + Int(b[6]) else { return }
+            let ssid = String(decoding: b[7..<(7 + Int(b[6]))], as: UTF8.self)
+            redesChegando.append(RedeVista(ssid: ssid, rssi: Int(Int8(bitPattern: b[3])), segura: b[4] != 0, canal: Int(b[5])))
+        case 0x02:
+            redesVistas = redesChegando
+            procurandoRedes = false
+        case 0x03:
+            redesVistas = []
+            procurandoRedes = false
+            erro = "O adaptador não conseguiu procurar as redes agora. Tente de novo."
+        default:
+            break
+        }
+    }
+
     /// Ao conectar pelo Bluetooth: se o ESP32 tem outra versão da configuração, manda de novo.
     func verificaWifi(_ t: Telemetria) {
         guard bleConectado, t.wifi != nil, wifiCfg.versao > 0, t.wifiCfgVersao != wifiCfg.versao & 0xFFFF,
@@ -114,11 +175,15 @@ struct WifiView: View {
     @State private var senhaMQTT = ""
     @State private var carregou = false
     @State private var aviso: String?
+    @State private var mostrarRedes = false
+    @State private var nome = ""
+    @State private var avisoNome: String?
 
     private let opcoesMin = [0, 15, 30, 60, 120]
 
     var body: some View {
         Form {
+            nomeAdaptador
             agora
             redes
             redePropria
@@ -140,6 +205,12 @@ struct WifiView: View {
             }
         }
         .navigationTitle("Wi-Fi e internet")
+        .sheet(isPresented: $mostrarRedes) {
+            RedesVistasView(jaCadastradas: Set(cfg.redes.map(\.ssid))) { rede, senha in
+                escolheu(rede, senha: senha)
+            }
+            .environmentObject(conv)
+        }
         .onAppear {
             guard !carregou else { return }
             carregou = true
@@ -148,10 +219,30 @@ struct WifiView: View {
             servidor = conv.mqttURL
             usuario = conv.mqttUsuario
             senhaMQTT = Chaveiro.le("mqttSenha") ?? ""
+            nome = conv.nomeBLE
         }
     }
 
     // MARK: seções
+
+    private var nomeAdaptador: some View {
+        Section {
+            TextField("Nome no Bluetooth", text: $nome)
+                .autocorrectionDisabled()
+            Button("Mudar o nome") {
+                avisoNome = conv.definirNomeBLE(nome)
+                    ? "Pronto. Vale já para quem procurar o adaptador; o nome completo aparece depois que ele reiniciar ou dormir."
+                    : "Não mandei: precisa estar conectado pelo Bluetooth e o nome não pode ficar vazio."
+            }
+            .disabled(!conv.bleConectado || nome.trimmingCharacters(in: .whitespaces).isEmpty
+                      || nome == conv.nomeBLE)
+        } header: {
+            Text("Nome do adaptador")
+        } footer: {
+            Text(avisoNome ?? "O nome que aparece nos apps de Bluetooth (até 29 bytes). O app acha o adaptador pelo "
+                 + "serviço, não pelo nome. A rede própria tem o nome dela, mais abaixo.")
+        }
+    }
 
     private var agora: some View {
         Section {
@@ -165,6 +256,12 @@ struct WifiView: View {
                     Linha(rotulo: "Aparelhos conectados", valor: "\(t.apClientes)")
                     Linha(rotulo: "Desliga", valor: t.apMinRestantes == 255 ? "\(t.apMin) min depois do uso"
                                                                            : "em \(t.apMinRestantes) min")
+                }
+                if t.wifiFalha != 0 {
+                    let nome = cfg.redes.indices.contains(t.wifiFalhaRede) ? "\"\(cfg.redes[t.wifiFalhaRede].ssid)\"" : "a rede"
+                    Linha(rotulo: "Última tentativa", valor: t.wifiFalha == 1 ? "senha errada em \(nome)"
+                          : t.wifiFalha == 2 ? "\(nome) não apareceu" : "\(nome) não respondeu")
+                        .foregroundStyle(.orange)
                 }
                 Linha(rotulo: "Adaptador na internet", valor: internetDoAdaptador(t))
                 Linha(rotulo: "Configuração", valor: t.wifiCfgVersao == 0 ? "padrão de fábrica"
@@ -188,6 +285,13 @@ struct WifiView: View {
     private var redes: some View {
         Section {
             Toggle("Usar as redes cadastradas", isOn: $cfg.usarRedes)
+            Button {
+                conv.procurarRedes()
+                mostrarRedes = conv.procurandoRedes
+            } label: {
+                Label("Procurar redes perto do adaptador", systemImage: "wifi")
+            }
+            .disabled(!conv.bleConectado || conv.wifiChar == nil)
             ForEach($cfg.redes) { $r in
                 VStack(alignment: .leading, spacing: 6) {
                     TextField("Nome da rede (SSID)", text: $r.ssid)
@@ -205,13 +309,14 @@ struct WifiView: View {
                     cfg.redes.append(n)
                     senhas[n.id] = ""
                 } label: {
-                    Label("Adicionar rede", systemImage: "plus")
+                    Label("Digitar uma rede", systemImage: "plus")
                 }
             }
         } header: {
             Text("Redes (até 4)")
         } footer: {
-            Text("Acordado, o adaptador procura estas redes e entra na de sinal mais forte. Conectado, ele publica "
+            Text("\"Procurar redes\" pede a lista ao próprio adaptador (perto, pelo Bluetooth): toque na rede e digite a senha. "
+                 + "Acordado, o adaptador procura estas redes e entra na de sinal mais forte. Conectado, ele publica "
                  + "o estado em batt.frx9.com e aceita comandos do app pela internet. Gasto: ~0,1 W (~1% da bateria "
                  + "de 4 Ah a cada 6 a 7 h acordado). Dormindo, nada muda. Deslize para apagar uma rede.")
         }
@@ -262,6 +367,31 @@ struct WifiView: View {
         }
     }
 
+    /// Rede escolhida na lista: entra (ou troca a senha) e manda ao adaptador na hora.
+    private func escolheu(_ rede: RedeVista, senha: String) {
+        mostrarRedes = false
+        if let i = cfg.redes.firstIndex(where: { $0.ssid == rede.ssid }) {
+            senhas[cfg.redes[i].id] = senha
+        } else {
+            guard cfg.redes.count < 4 else {
+                aviso = "Já há 4 redes. Apague uma (deslize para a esquerda) e escolha de novo."
+                return
+            }
+            let n = RedeWifi(ssid: rede.ssid)
+            cfg.redes.append(n)
+            senhas[n.id] = senha
+        }
+        cfg.usarRedes = true
+        let foi = conv.salvarWifi(cfg, senhas: senhas, mqttSenha: senhaMQTT, servidor: servidor, usuario: usuario)
+        let novo = conv.wifiCfg
+        var s: [UUID: String] = [:]
+        for r in novo.redes { s[r.id] = cfg.redes.first(where: { $0.ssid == r.ssid }).flatMap { senhas[$0.id] } ?? "" }
+        cfg = novo
+        senhas = s
+        aviso = foi ? "Mandado. O adaptador tenta entrar em \"\(rede.ssid)\" agora; o resultado aparece em Agora."
+                    : "Salvo no iPhone. Vai para o adaptador na próxima conexão pelo Bluetooth."
+    }
+
     // MARK: textos
 
     private var remotoComErro: Bool {
@@ -298,5 +428,74 @@ struct WifiView: View {
         case .conectado: return "conectado"
         case .erro(let m): return m
         }
+    }
+}
+
+/// Lista das redes que o adaptador vê. Toque: pede a senha (rede aberta: entra direto).
+struct RedesVistasView: View {
+    @EnvironmentObject var conv: Conversor
+    @Environment(\.dismiss) private var fechar
+    let jaCadastradas: Set<String>
+    let aoEscolher: (RedeVista, String) -> Void
+    @State private var escolhida: RedeVista?
+    @State private var pedirSenha = false
+    @State private var senha = ""
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if conv.procurandoRedes {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("O adaptador está procurando…").foregroundStyle(.secondary)
+                    }
+                } else if conv.redesVistas.isEmpty {
+                    Text("Nenhuma rede encontrada.").foregroundStyle(.secondary)
+                }
+                ForEach(conv.redesVistas) { r in
+                    Button {
+                        escolhida = r
+                        senha = ConfigWifi.senha(r.ssid)
+                        if r.segura { pedirSenha = true } else { aoEscolher(r, "") }
+                    } label: {
+                        HStack {
+                            Image(systemName: "wifi", variableValue: nivel(r.rssi))
+                            VStack(alignment: .leading) {
+                                Text(r.ssid).foregroundStyle(.primary)
+                                Text(detalhe(r)).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if r.segura { Image(systemName: "lock.fill").foregroundStyle(.secondary) }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Redes")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Fechar") { fechar() } }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Procurar de novo") { conv.procurarRedes() }.disabled(conv.procurandoRedes)
+                }
+            }
+            .alert("Senha de \(escolhida?.ssid ?? "")", isPresented: $pedirSenha) {
+                SecureField("Senha", text: $senha)
+                Button("Conectar") { if let r = escolhida { aoEscolher(r, senha) } }
+                Button("Cancelar", role: .cancel) {}
+            } message: {
+                Text("O adaptador guarda a senha e tenta entrar na rede em seguida.")
+            }
+        }
+    }
+
+    private func nivel(_ rssi: Int) -> Double {
+        rssi >= -55 ? 1 : rssi >= -67 ? 0.66 : rssi >= -78 ? 0.33 : 0.05
+    }
+
+    private func detalhe(_ r: RedeVista) -> String {
+        var s = "\(r.rssi) dBm · canal \(r.canal)"
+        if r.rssi < -75 { s += " · sinal fraco" }
+        if jaCadastradas.contains(r.ssid) { s += " · já cadastrada" }
+        return s
     }
 }

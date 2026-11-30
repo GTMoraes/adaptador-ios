@@ -159,7 +159,7 @@ demanda, por exemplo para renovar os 90 dias do TestFlight.
 ## Protocolo (resumo; detalhes em ../esp32/FASE2.md)
 
 - Serviço `a1d50001-7c3e-4b8a-9d2f-5e6c0b4a3d21`, anunciado como `DW-USBC`.
-- `a1d50002`: read + notify, 1 vez por segundo, pacote binário v1 (58 bytes; 68 no ESP32 v7, 82 na v8, 84 na v8.1, 98 na v9).
+- `a1d50002`: read + notify, 1 vez por segundo, pacote binário v1 (58 bytes; 68 no ESP32 v7, 82 na v8, 84 na v8.1, 99 na v9).
 - `a1d50003`: write, 1 byte (e alguns com parâmetros; o texto vai em pedaços `60`/`61`/`62`, ver FASE2.md).
   - `01` alterna a tela, `02` acende, `03` apaga;
   - `04` zera a energia, `05` marca bateria cheia, `06` reinicia a telinha (U2);

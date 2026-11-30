@@ -59,10 +59,10 @@ struct AjustesView: View {
             NavigationLink {
                 WifiView()
             } label: {
-                LabeledContent("Wi-Fi e internet", value: conv.resumoWifi)
+                LabeledContent("Nome, Wi-Fi e internet", value: conv.resumoWifi)
             }
         } footer: {
-            Text("Redes do adaptador, rede própria aberta e acesso pela internet (batt.frx9.com). ESP32 v9.")
+            Text("Nome no Bluetooth, redes do adaptador, rede própria aberta e acesso pela internet (batt.frx9.com). ESP32 v9.")
         }
     }
 

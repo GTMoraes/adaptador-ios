@@ -256,7 +256,13 @@ final class Conversor: NSObject, ObservableObject {
     private let telUUID = CBUUID(string: "A1D50002-7C3E-4B8A-9D2F-5E6C0B4A3D21")
     private let cmdUUID = CBUUID(string: "A1D50003-7C3E-4B8A-9D2F-5E6C0B4A3D21")
     private let histUUID = CBUUID(string: "A1D50004-7C3E-4B8A-9D2F-5E6C0B4A3D21")   // histórico (ESP32 v6)
+    private let wifiUUID = CBUUID(string: "A1D50005-7C3E-4B8A-9D2F-5E6C0B4A3D21")   // redes que o ESP32 vê (v9)
     private var histChar: CBCharacteristic?
+    private(set) var wifiChar: CBCharacteristic?
+    /// v9: redes que o ESP32 achou (comando 78), da mais forte para a mais fraca.
+    @Published var redesVistas: [RedeVista] = []
+    @Published var procurandoRedes = false
+    var redesChegando: [RedeVista] = []
 
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
@@ -986,6 +992,8 @@ extension Conversor: CBCentralManagerDelegate, CBPeripheralDelegate {
                         error: Error?) {
         cmdChar = nil
         histChar = nil
+        wifiChar = nil
+        procurandoRedes = false
         if progressoTexto != nil {
             filaTexto = []
             progressoTexto = nil
@@ -1015,7 +1023,7 @@ extension Conversor: CBCentralManagerDelegate, CBPeripheralDelegate {
         p.services?.filter { $0.uuid == svcUUID }.forEach {
             // As duas. Esquecer uma aqui deixa ela nil para sempre.
             // (O workflow de build confere que todo UUID declarado está nesta lista.)
-            p.discoverCharacteristics([telUUID, cmdUUID, histUUID], for: $0)
+            p.discoverCharacteristics([telUUID, cmdUUID, histUUID, wifiUUID], for: $0)
         }
     }
 
@@ -1027,6 +1035,10 @@ extension Conversor: CBCentralManagerDelegate, CBPeripheralDelegate {
                 bleConectado = true          // antes do enviarPerfis: ele escreve pelo Bluetooth
                 remoto.desconecta()
                 enviarPerfis()
+            }
+            if ch.uuid == wifiUUID {
+                wifiChar = ch
+                p.setNotifyValue(true, for: ch)
             }
             if ch.uuid == histUUID {
                 histChar = ch
@@ -1048,6 +1060,7 @@ extension Conversor: CBCentralManagerDelegate, CBPeripheralDelegate {
                     error: Error?) {
         guard let d = ch.value else { return }
         if ch.uuid == histUUID { Historico.shared.recebeu(d); return }
+        if ch.uuid == wifiUUID { recebeuRedes(d); return }
         guard ch.uuid == telUUID else { return }
         recebeu(d)
     }

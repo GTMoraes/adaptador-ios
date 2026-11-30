@@ -56,6 +56,9 @@ struct Telemetria: Equatable {
     var ip = ""
     var mqttErro = 0
     var heapKb = 0
+    /// ESP32 v9: última tentativa de entrar numa rede (0 ok, 1 senha errada, 2 rede não achada, 3 sem resposta).
+    var wifiFalha = 0
+    var wifiFalhaRede = 0
     /// 0 desligado, 1 procurando/conectando, 2 na rede, 3 rede própria.
     var wifiModo: Int { (wifi ?? 0) & 3 }
     var mqttConectado: Bool { (wifi ?? 0) & 4 != 0 }
@@ -274,6 +277,10 @@ struct Telemetria: Equatable {
             t.ip = b[92] == 0 ? "" : "\(b[92]).\(b[93]).\(b[94]).\(b[95])"
             t.mqttErro = Int(b[96])
             t.heapKb = Int(b[97])
+        }
+        if b.count >= 99 {
+            t.wifiFalha = Int(b[98] & 0x0F)
+            t.wifiFalhaRede = Int(b[98] >> 4)
         }
         return t
     }
