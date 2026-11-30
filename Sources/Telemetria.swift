@@ -48,6 +48,30 @@ struct Telemetria: Equatable {
     var brilho: Int? = nil
     var partida10s: Int? = nil
     var textoCRC: Int? = nil
+    /// ESP32 v8: ventoinha (modo pedido e o modo no U2; nil no U2 = U2 sem a função), versão do U2,
+    /// gravação do U2 pelo SWD, % pela energia (então `soc` passa a ser essa) e a energia restante.
+    var esp32v8 = false
+    var ventoinhaPedida: Int? = nil
+    var ventoinhaNoU2: Int? = nil
+    var ventoinhaAutoQuer = false
+    var pctNaTelaDoConversor = false
+    var u2Versao: Int? = nil
+    var u2Grava = 0
+    var u2GravaPct = 0
+    var socPelaEnergia = false
+    /// 1 começou pela tensão, 2 contando desde a carga completa, 3 desde o corte da descarga
+    var socRef = 0
+    /// a % do U2, pela tensão (guardada quando `soc` é a pela energia)
+    var socTensao: Double? = nil
+    var restanteWh: Double? = nil
+    /// ESP32 v8: bateria em uso (id do perfil), detectar sozinho, a medida confirma a bateria,
+    /// resistência medida e capacidade estimada.
+    var perfilId: Int? = nil
+    var perfilAuto = false
+    var perfilConfirmado = false
+    var rMohm: Int? = nil
+    var rAmostras = 0
+    var capEstAh: Double? = nil
     /// ESP32 v6.1: a tela (OLED) respondeu no I2C na partida? nil = firmware sem o teste.
     var oledResponde: Bool? { (diag ?? 0) & 0x20 != 0 ? (diag ?? 0) & 0x40 != 0 : nil }
     /// ESP32 v6: intervalo da checagem pelo relógio (min) e byte baixo do último registro do histórico.
@@ -71,7 +95,7 @@ struct Telemetria: Equatable {
     var telaLigada: Bool    { flags & 0x02 != 0 }
     var ventoinha: Bool     { flags & 0x04 != 0 }
     var luzDeFundo: Bool    { flags & 0x10 != 0 }
-    var socValida: Bool     { flags & 0x20 != 0 }
+    var socValida: Bool     { flags & 0x20 != 0 || socPelaEnergia }
     var descarregando: Bool { flags & 0x40 != 0 }
     var carregando: Bool    { flags & 0x80 != 0 }
     var cargaCompleta: Bool { carregando && (s31 & 0x10) != 0 }
@@ -161,6 +185,36 @@ struct Telemetria: Equatable {
             t.brilho = Int(b[64])
             t.partida10s = Int(b[65])
             t.textoCRC = u16(66)
+        }
+        if b.count >= 76 {                       // ESP32 v8
+            t.esp32v8 = true
+            let v = b[68]
+            t.ventoinhaPedida = Int(v & 0x03)
+            let noU2 = Int((v >> 2) & 0x03)
+            t.ventoinhaNoU2 = noU2 == 3 ? nil : noU2
+            t.ventoinhaAutoQuer = v & 0x10 != 0
+            t.pctNaTelaDoConversor = v & 0x20 != 0
+            t.u2Versao = b[69] == 0 ? nil : Int(b[69])
+            t.u2Grava = Int(b[70])
+            t.u2GravaPct = Int(b[71])
+            if b[72] != 255 {
+                t.socTensao = t.soc
+                t.soc = Double(b[72])
+                t.socPelaEnergia = true
+                t.socRef = Int(b[73])
+                let r = u16(74)
+                if r != 0xFFFF { t.restanteWh = Double(r) / 10 }
+            }
+        }
+        if b.count >= 82 {                       // ESP32 v8: baterias
+            t.perfilId = b[76] == 0xFF ? nil : Int(b[76])
+            t.perfilAuto = b[77] & 0x01 != 0
+            t.perfilConfirmado = b[77] & 0x02 != 0
+            t.rAmostras = Int(b[77] >> 4)
+            let r = u16(78)
+            t.rMohm = r == 0 ? nil : Int(r)
+            let c = u16(80)
+            t.capEstAh = c == 0 ? nil : Double(c) / 1000
         }
         return t
     }

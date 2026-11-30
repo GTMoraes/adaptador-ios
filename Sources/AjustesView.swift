@@ -6,12 +6,16 @@ struct AjustesView: View {
     @State private var confirmarZerar = false
     @State private var confirmarReinicio = false
     @State private var confirmarAtualizacao = false
+    @State private var ventPendente: (modo: Int, ate: Date)?
+    @State private var confirmarU2Nova = false
+    @State private var confirmarU2Volta = false
 
     var body: some View {
         NavigationStack {
             Form {
                 bateria
                 telaDoConversor
+                ventoinha
                 contadores
                 avisos
                 liveActivity
@@ -27,23 +31,22 @@ struct AjustesView: View {
 
     private var bateria: some View {
         Section {
-            Stepper(value: $conv.nominalAh, in: 1...12, step: 0.5) {
-                Text("Capacidade nominal: \(Fmt.n(conv.nominalAh, 1)) Ah")
-            }
-            if let m = conv.capacidadeMedidaWh {
-                Toggle(isOn: $conv.usarMedida) {
-                    VStack(alignment: .leading) {
-                        Text("Usar a capacidade medida")
-                        Text("\(Fmt.wh(m)), do teste de capacidade").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
+            NavigationLink {
+                BateriasView()
+            } label: {
+                LabeledContent("Baterias", value: resumoBateria)
             }
         } header: {
             Text("Bateria")
         } footer: {
-            Text("Usada só para estimar a energia restante e o tempo no painel. "
-                 + "A porcentagem vem do conversor e não depende disto.")
+            Text("Usada na porcentagem pela energia (ESP32 v8), na energia restante e no tempo do painel. "
+                 + "Com o ESP32 antigo, a porcentagem vem da tensão e não depende disto.")
         }
+    }
+
+    private var resumoBateria: String {
+        let nome = conv.perfilEmUso?.nome ?? ""
+        return conv.perfilFixo == nil ? "\(nome) (detectar sozinho)" : nome
     }
 
     private var telaDoConversor: some View {
@@ -62,6 +65,79 @@ struct AjustesView: View {
                      + "a porcentagem e os contadores do U2 recomeçam.")
             }
         }
+    }
+
+    // MARK: Ventoinha (ESP32 v8 + U2 v3.3)
+
+    private var ventModo: Int {
+        if let p = ventPendente, p.ate > Date() { return p.modo }
+        return conv.tel?.ventoinhaPedida ?? 0
+    }
+
+    private var ventoinha: some View {
+        Section {
+            Picker("Ventoinha", selection: Binding(
+                get: { ventModo },
+                set: { (m: Int) in
+                    ventPendente = (modo: m, ate: Date().addingTimeInterval(4))
+                    conv.definirVentoinha(m)
+                })) {
+                Text("Automática").tag(0)
+                Text("Ligada").tag(1)
+                Text("Desligada").tag(2)
+            }
+            .pickerStyle(.segmented)
+            .disabled(conv.tel?.ventoinhaPedida == nil)
+            if let t = conv.tel {
+                Label(t.ventoinha ? "Girando agora" : "Parada agora",
+                      systemImage: t.ventoinha ? "fanblades.fill" : "fanblades")
+                    .foregroundStyle(t.ventoinha ? Color.cyan : Color.secondary)
+            }
+        } header: {
+            Text("Ventoinha")
+        } footer: {
+            Text(rodapeVentoinha)
+        }
+    }
+
+    private var rodapeVentoinha: String {
+        var s = "Automática: liga acima de 2 A na USB-C e desliga 30 s depois de cair. "
+        s += "Ligada: gira sempre que o conversor estiver trabalhando (parado, ela desliga para não gastar a bateria). "
+        s += "Desligada: não gira, mas liga mesmo assim a partir de 4 A, por segurança. "
+        s += "A escolha fica guardada no ESP32."
+        if let t = conv.tel {
+            if !t.esp32v8 { s += " Precisa do ESP32 v8." }
+            else if t.ventoinhaNoU2 == nil { s += " Precisa do U2 v3.3 (Ajustes › Gravação do firmware do U2)." }
+        }
+        return s
+    }
+
+    // MARK: U2 pelo ESP32
+
+    private func textoGravacao(_ e: Int) -> String {
+        switch e {
+        case 1: return "Preparando…"
+        case 2: return "Lendo o U2…"
+        case 3: return "Gravando…"
+        case 4: return "Conferindo…"
+        case 5: return "U2 gravado e conferido."
+        case 6: return "O U2 já estava nessa versão."
+        case 0x81: return "Sem resposta do SWD. Confira os fios dos pinos 0 e 1."
+        case 0x82: return "O U2 não parou para gravar. Tente de novo."
+        case 0x83: return "O U2 tem um firmware desconhecido: não gravei nada. Grave com o Pico."
+        case 0x84: return "Falhou ao apagar. Tente de novo."
+        case 0x85: return "A gravação não conferiu. Tente de novo: o ESP32 continua de onde parou."
+        case 0x86: return "Falhou ao ler o U2. Tente de novo."
+        case 0x87: return "A flash do U2 não destravou. Tente de novo."
+        case 0x88: return "Bateria abaixo de 16 V: carregue um pouco antes de gravar."
+        default: return "Erro \(e) na gravação."
+        }
+    }
+
+    private var versaoU2: String {
+        guard let t = conv.tel else { return "" }
+        guard let v = t.u2Versao else { return t.esp32v8 ? "sem dados" : "" }
+        return "v\(v / 10).\(v % 10)"
     }
 
     private var telinhaESP32: some View {
@@ -224,6 +300,29 @@ struct AjustesView: View {
 
     private var gravacao: some View {
         Section {
+            if let t = conv.tel, t.esp32v8 {
+                LabeledContent("Versão do U2", value: versaoU2)
+                if (1...4).contains(t.u2Grava) {
+                    HStack {
+                        Text(textoGravacao(t.u2Grava))
+                        Spacer()
+                        ProgressView(value: Double(t.u2GravaPct) / 100).frame(width: 110)
+                    }
+                } else if t.u2Grava >= 5 {
+                    Label(textoGravacao(t.u2Grava),
+                          systemImage: t.u2Grava < 0x80 ? "checkmark.circle" : "exclamationmark.triangle")
+                        .foregroundStyle(t.u2Grava < 0x80 ? Color.green : Color.orange)
+                }
+                if t.u2Versao != 33 {
+                    Button(t.u2Versao == nil ? "Gravar o U2 v3.3 (recuperar)" : "Atualizar o U2 para a v3.3") {
+                        confirmarU2Nova = true
+                    }
+                    .disabled((1...4).contains(t.u2Grava))
+                } else {
+                    Button("Voltar o U2 para a v3.2", role: .destructive) { confirmarU2Volta = true }
+                        .disabled((1...4).contains(t.u2Grava))
+                }
+            }
             let swd = conv.tel?.modoSWD ?? false
             Label(swd ? "Modo SWD ligado: pode gravar o U2 com o Pico" : "Modo normal (telemetria ligada)",
                   systemImage: swd ? "wrench.and.screwdriver.fill" : "dot.radiowaves.left.and.right")
@@ -234,8 +333,21 @@ struct AjustesView: View {
         } header: {
             Text("Gravação do firmware do U2")
         } footer: {
-            Text("O modo SWD devolve o furo SWDIO do J5 para o Pico. Enquanto ele estiver ligado, não chega telemetria. "
-                 + "Ele desliga sozinho depois de 10 min (ESP32 v5).")
+            Text("O ESP32 v8 grava o U2 pelos mesmos fios, sem o Pico, em poucos segundos. Ele só grava se o U2 estiver "
+                 + "na v3.2 ou na v3.3 (o backup é o arquivo da v3.2 no PC). O modo SWD devolve o furo SWDIO do J5 "
+                 + "para o Pico; enquanto ele estiver ligado, não chega telemetria. Ele desliga sozinho depois de 10 min.")
+        }
+        .confirmationDialog("Atualizar o U2 para a v3.3?", isPresented: $confirmarU2Nova, titleVisibility: .visible) {
+            Button("Gravar") { conv.enviar(.gravarU2v33) }
+        } message: {
+            Text("O ESP32 grava pelo SWD, em uns 5 s. A telinha do conversor congela durante a gravação e depois "
+                 + "reinicia (a % e os contadores do U2 recomeçam); o conversor continua carregando e alimentando. "
+                 + "Não tire a bateria nesse meio tempo. A v3.3 traz a ventoinha manual e a % pela energia na tela do conversor.")
+        }
+        .confirmationDialog("Voltar o U2 para a v3.2?", isPresented: $confirmarU2Volta, titleVisibility: .visible) {
+            Button("Voltar para a v3.2", role: .destructive) { conv.enviar(.voltarU2v32) }
+        } message: {
+            Text("Sai a ventoinha manual e a % pela energia na tela do conversor. Dá para gravar a v3.3 de novo depois.")
         }
     }
 

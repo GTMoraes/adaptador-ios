@@ -78,6 +78,7 @@ struct PainelView: View {
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
+            SeletorBateria()
         }
     }
 
@@ -86,8 +87,17 @@ struct PainelView: View {
         if let tempo = e.tempo {
             s += t.carregando ? " · cheia em ~\(Fmt.duracao(tempo))" : " · dura ~\(Fmt.duracao(tempo))"
         }
-        let base = (conv.usarMedida && conv.capacidadeMedidaWh != nil) ? "capacidade medida" : "capacidade nominal"
-        return s + "\n(\(base): \(Fmt.wh(conv.capacidadeWh)))"
+        let p = conv.perfilEmUso
+        let base = "bateria \(p?.nome ?? "?")" + (p?.medidaWh != nil ? ", medida" : ", nominal")
+        var origem = "% pela tensão"
+        if t.socPelaEnergia {
+            switch t.socRef {
+            case 2: origem = "% pela energia, desde a carga completa"
+            case 3: origem = "% pela energia, desde a bateria vazia"
+            default: origem = "% pela energia (começou pela tensão)"
+            }
+        }
+        return s + "\n(\(base): \(Fmt.wh(conv.capacidadeWh)) · \(origem))"
     }
 
     private func selos(_ t: Telemetria) -> some View {

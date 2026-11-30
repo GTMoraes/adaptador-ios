@@ -114,6 +114,9 @@ struct CapacidadeView: View {
     private var novoTeste: some View {
         Section {
             TextField("Nome da bateria (ex.: DCB2104 nº 1)", text: $nome)
+                .onAppear {
+                    if nome.isEmpty, let p = conv.perfilEmUso { nome = p.nome; nominal = p.nominalAh }
+                }
             Stepper(value: $nominal, in: 1...12, step: 0.5) {
                 Text("Capacidade nominal: \(Fmt.n(nominal, 1)) Ah")
             }
@@ -172,9 +175,15 @@ struct CapacidadeView: View {
                         .font(.caption).foregroundStyle(.secondary)
                     Text(linhaMotivo(r))
                         .font(.caption).foregroundStyle(.secondary)
-                    Button("Usar nas estimativas do painel") { conv.usarComoCapacidade(r) }
-                        .font(.caption.weight(.semibold))
-                        .buttonStyle(.borderless)
+                    Menu {
+                        ForEach(conv.perfis) { p in
+                            Button(p.nome) { conv.usarComoCapacidade(r, perfil: p.id) }
+                        }
+                    } label: {
+                        Text("Usar como capacidade de…")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.borderless)
                 }
                 .padding(.vertical, 4)
                 .swipeActions {

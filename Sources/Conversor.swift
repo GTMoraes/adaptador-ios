@@ -35,6 +35,11 @@ enum Comando: UInt8 {
     case oledTeste     = 0x34   // v6.1: tela toda acesa por 15 s, para ver se o OLED funciona
     case oledMostrarTexto = 0x36 // v7: mostra o texto guardado por 20 s
     case apagarTexto   = 0x63   // v7: apaga o texto guardado
+    case ventAutomatica = 0x41  // v8: ventoinha automática
+    case ventLigada    = 0x42   // v8: ligada (só com o conversor trabalhando)
+    case ventDesligada = 0x43   // v8: desligada (liga mesmo assim a partir de 4 A)
+    case gravarU2v33   = 0x47   // v8: o ESP32 grava o U2 v3.3 pelo SWD
+    case voltarU2v32   = 0x48   // v8: o ESP32 volta o U2 para a v3.2
     case oledAvisosDesl = 0x38
     case oledAvisosLiga = 0x39
     case modoSWDLiga  = 0x10
@@ -144,6 +149,20 @@ final class Conversor: NSObject, ObservableObject {
     @Published var usarMedida: Bool = UserDefaults.standard.bool(forKey: "usarMedida") {
         didSet { UserDefaults.standard.set(usarMedida, forKey: "usarMedida"); enviarCapacidade() }
     }
+    /// Baterias (perfis). A primeira vez, vem das escolhas antigas (nominal e medida) + uma de 2 Ah.
+    @Published var perfis: [PerfilBateria] = Conversor.perfisSalvos() {
+        didSet {
+            if let d = try? JSONEncoder().encode(perfis) { UserDefaults.standard.set(d, forKey: "perfisBateria") }
+            if perfis != oldValue { enviarPerfis() }
+        }
+    }
+    /// Bateria escolhida à mão; nil = detectar sozinho (ESP32 v8).
+    @Published var perfilFixo: Int? = Conversor.perfilFixoSalvo() {
+        didSet {
+            UserDefaults.standard.set(perfilFixo ?? -1, forKey: "perfilFixo")
+            if perfilFixo != oldValue { enviarPerfis() }
+        }
+    }
     @Published var avisos: Bool = UserDefaults.standard.object(forKey: "avisos") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(avisos, forKey: "avisos")
@@ -173,6 +192,21 @@ final class Conversor: NSObject, ObservableObject {
         guard let d = UserDefaults.standard.data(forKey: "prefsAlertas"),
               let p = try? JSONDecoder().decode(PrefsAlertas.self, from: d) else { return PrefsAlertas() }
         return p
+    }
+
+    nonisolated private static func perfisSalvos() -> [PerfilBateria] {
+        if let d = UserDefaults.standard.data(forKey: "perfisBateria"),
+           let p = try? JSONDecoder().decode([PerfilBateria].self, from: d), !p.isEmpty { return p }
+        let n = UserDefaults.standard.object(forKey: "nominalAh") as? Double ?? 4.0
+        let m = UserDefaults.standard.double(forKey: "medidaWh")
+        let usar = UserDefaults.standard.bool(forKey: "usarMedida")
+        var lista = [PerfilBateria(id: 1, nome: "\(Fmt.n(n, 1)) Ah", nominalAh: n, medidaWh: usar && m > 0 ? m : nil)]
+        if n != 2 { lista.append(PerfilBateria(id: 2, nome: "2 Ah", nominalAh: 2)) }
+        return lista
+    }
+    nonisolated private static func perfilFixoSalvo() -> Int? {
+        let v = UserDefaults.standard.object(forKey: "perfilFixo") as? Int ?? -1
+        return v < 0 ? nil : v
     }
 
     nonisolated private static func medidaSalva() -> Double? {
@@ -232,6 +266,15 @@ final class Conversor: NSObject, ObservableObject {
         guard let p = peripheral, let ch = cmdChar else { return }
         let wh = UInt16(max(0, min(65535, capacidadeWh.rounded())))
         p.writeValue(Data([0x40, UInt8(wh & 0xFF), UInt8(wh >> 8)]), for: ch, type: .withResponse)
+    }
+
+    /// Ventoinha: 0 automática, 1 ligada, 2 desligada (ESP32 v8 + U2 v3.3).
+    func definirVentoinha(_ modo: Int) {
+        switch modo {
+        case 1: enviar(.ventLigada)
+        case 2: enviar(.ventDesligada)
+        default: enviar(.ventAutomatica)
+        }
     }
 
     /// Intervalo da checagem do ESP32 pelo relógio, em minutos (ESP32 v6).
@@ -329,9 +372,42 @@ final class Conversor: NSObject, ObservableObject {
 
     // MARK: Estimativas
 
-    var capacidadeWh: Double {
-        if usarMedida, let m = capacidadeMedidaWh { return m }
-        return nominalAh * Self.tensaoNominal
+    /// A bateria em uso: a que o ESP32 v8 informa (escolhida ou detectada); sem ele, a escolhida aqui.
+    var perfilEmUso: PerfilBateria? {
+        if let t = tel, t.esp32v8, let id = t.perfilId, let p = perfis.first(where: { $0.id == id }) { return p }
+        if let f = perfilFixo, let p = perfis.first(where: { $0.id == f }) { return p }
+        return perfis.first
+    }
+
+    var capacidadeWh: Double { perfilEmUso?.capacidadeWh ?? 4 * Self.tensaoNominal }
+
+    func proximoIdPerfil() -> Int { min(254, (perfis.map(\.id).max() ?? 0) + 1) }
+
+    /// Manda a tabela de baterias e a escolha ao ESP32 v8 (`44 N [id Wh Wh mΩ mΩ]×N`, `45 ID`/`45 FF`)
+    /// e a capacidade da escolhida ao ESP32 antigo (`40`).
+    func enviarPerfis() {
+        guard let p = peripheral, let ch = cmdChar else { return }
+        var b: [UInt8] = [0x44, UInt8(min(8, perfis.count))]
+        for x in perfis.prefix(8) {
+            let wh = UInt16(max(1, min(65535, x.capacidadeWh.rounded())))
+            let r = UInt16(max(1, min(65535, x.rGuia)))
+            b += [UInt8(x.id & 0xFF), UInt8(wh & 0xFF), UInt8(wh >> 8), UInt8(r & 0xFF), UInt8(r >> 8)]
+        }
+        p.writeValue(Data(b), for: ch, type: .withResponse)
+        p.writeValue(Data([0x45, UInt8((perfilFixo ?? 0xFF) & 0xFF)]), for: ch, type: .withResponse)
+        enviarCapacidade()
+    }
+
+    /// Aprende a resistência da bateria escolhida à mão (ou confirmada pela capacidade estimada).
+    private func aprendeResistencia(_ t: Telemetria) {
+        guard t.esp32v8, let r = t.rMohm, t.rAmostras >= 3, let id = t.perfilId,
+              let i = perfis.firstIndex(where: { $0.id == id }) else { return }
+        let confirmada = perfilFixo == id || (t.capEstAh.map { abs(log($0 / perfis[i].nominalAh)) < 0.25 } ?? false)
+        guard confirmada else { return }
+        let atual = perfis[i].rMohm ?? r
+        let novo = Int((Double(atual) * 0.7 + Double(r) * 0.3).rounded())
+        let antes = perfis[i].rMohm ?? 0
+        if antes == 0 || abs(novo - antes) * 10 > antes { perfis[i].rMohm = novo }
     }
 
     /// Potência média da bateria nos últimos `s` segundos (W).
@@ -345,7 +421,7 @@ final class Conversor: NSObject, ObservableObject {
     /// Energia restante (Wh) e tempo estimado (descarregando: até acabar; carregando: até encher).
     func estimativa() -> (restanteWh: Double, tempo: TimeInterval?)? {
         guard let t = tel, t.socValida else { return nil }
-        let restante = capacidadeWh * t.soc / 100
+        let restante = t.restanteWh ?? capacidadeWh * t.soc / 100     // ESP32 v8: pela energia
         let p = potenciaMedia(ultimos: 60)
         if t.descarregando, p > 1 { return (restante, restante / p * 3600) }
         if t.carregando, p > 1 { return (restante, max(0, capacidadeWh - restante) / p * 3600) }
@@ -509,10 +585,10 @@ final class Conversor: NSObject, ObservableObject {
         salvaResultados()
     }
 
-    func usarComoCapacidade(_ r: ResultadoCapacidade) {
+    func usarComoCapacidade(_ r: ResultadoCapacidade, perfil id: Int) {
+        guard let i = perfis.firstIndex(where: { $0.id == id }) else { return }
         // pela carga, os Wh incluem as perdas de carregar: usa os mAh na tensão nominal
-        capacidadeMedidaWh = r.pelaCarga == true ? r.mah / 1000 * Self.tensaoNominal : r.wh
-        usarMedida = true
+        perfis[i].medidaWh = r.pelaCarga == true ? r.mah / 1000 * Self.tensaoNominal : r.wh
     }
 
     private func processaTeste(_ t: Telemetria) {
@@ -606,6 +682,7 @@ final class Conversor: NSObject, ObservableObject {
         erro = nil
         tel = t
         if let b = t.histUltimo { Historico.shared.verificaNovo(b) }
+        aprendeResistencia(t)
         ultimoPacote = Date()
         pacotes += 1
         // voltou do modo atualização (pacote chegando 20 s ou mais depois do pedido)
@@ -794,7 +871,7 @@ extension Conversor: CBCentralManagerDelegate, CBPeripheralDelegate {
     func peripheral(_ p: CBPeripheral, didDiscoverCharacteristicsFor s: CBService,
                     error: Error?) {
         for ch in s.characteristics ?? [] {
-            if ch.uuid == cmdUUID { cmdChar = ch; enviarCapacidade() }
+            if ch.uuid == cmdUUID { cmdChar = ch; enviarPerfis() }
             if ch.uuid == histUUID {
                 histChar = ch
                 p.setNotifyValue(true, for: ch)     // o histórico começa quando a assinatura confirmar

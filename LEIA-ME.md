@@ -4,8 +4,11 @@ Mostra a bateria DeWalt e o conversor USB-C em tempo real, pelo Bluetooth do ESP
 SwiftUI + CoreBluetooth + Swift Charts, sem dependências. iOS 17 ou mais novo, só iPhone.
 
 - **Painel:**
-  - porcentagem e estado (carregando, alimentando, parado, em repouso);
+  - porcentagem e estado (carregando, alimentando, parado, em repouso); com o ESP32 v8, a % é pela energia
+    (referência na carga completa e no corte, contando o que entra e sai), e o texto embaixo diz de onde ela vem;
   - energia restante e tempo estimado;
+  - a bateria em uso, num menu logo abaixo: escolher uma ou "Detectar sozinho" (ESP32 v8: pela resistência
+    interna e pela capacidade estimada), e "Editar baterias…";
   - tensão, corrente e potência da bateria e da USB-C;
   - eficiência e perda;
   - gráfico de potência e de carga (5, 15 ou 60 min);
@@ -46,10 +49,12 @@ SwiftUI + CoreBluetooth + Swift Charts, sem dependências. iOS 17 ou mais novo, 
   - cargas sem data ficam na ordem certa, e você define a data no app;
   - exporta CSV.
 - **Ajustes:**
-  - capacidade nominal;
+  - baterias (Ajustes › Baterias): até 8, com nome, Ah nominais, capacidade medida e a resistência aprendida;
   - acender, apagar e alternar a tela do conversor; reiniciar a telinha se ela travar;
   - zerar contadores e marcar bateria cheia;
   - avisos e Live Activity;
+  - ventoinha automática, ligada ou desligada (ESP32 v8 + U2 v3.3);
+  - versão do U2 e "Atualizar o U2 para a v3.3" / "Voltar para a v3.2": o ESP32 v8 grava o U2 pelo SWD, sem o Pico;
   - modo SWD (para gravar o U2 com o Pico);
   - atualizar o ESP32 por Wi-Fi (abre a rede DW-USBC-OTA por 5 min; sem aviso de conexão perdida nesse tempo);
   - tela do ESP32 (OLED), em Ajustes › Tela do ESP32: quais telas se revezam e por quanto tempo, brilho,

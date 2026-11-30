@@ -1,0 +1,214 @@
+import SwiftUI
+import Foundation
+
+// Perfis de bateria: cada bateria tem a sua capacidade (nominal ou medida) e, com o uso, a sua
+// resistência interna. O ESP32 v8 recebe a tabela e, em "Detectar sozinho", escolhe a bateria
+// encaixada pela resistência (medida nos degraus de corrente) e, depois de uns 15% de uso, pela
+// capacidade estimada (tensão em repouso × carga que passou).
+
+struct PerfilBateria: Codable, Identifiable, Equatable {
+    var id: Int
+    var nome: String
+    var nominalAh: Double
+    /// Capacidade medida num teste (Wh); nil = usa a nominal.
+    var medidaWh: Double? = nil
+    /// Resistência interna aprendida (mΩ), para reconhecer a bateria.
+    var rMohm: Int? = nil
+
+    var capacidadeWh: Double { medidaWh ?? nominalAh * Conversor.tensaoNominal }
+    /// O que o ESP32 usa para comparar: a aprendida ou um palpite pelo tamanho
+    /// (4 Ah ≈ 65 mΩ, medido em 30/11; 2 Ah ≈ 130 mΩ).
+    var rGuia: Int { rMohm ?? Int((260 / max(0.5, nominalAh)).rounded()) }
+}
+
+/// Menu do Painel: escolher a bateria encaixada ou deixar detectar.
+struct SeletorBateria: View {
+    @EnvironmentObject var conv: Conversor
+    @State private var editar = false
+
+    var body: some View {
+        Menu {
+            Picker("Bateria", selection: Binding(
+                get: { conv.perfilFixo ?? -1 },
+                set: { (v: Int) in conv.perfilFixo = v < 0 ? nil : v })) {
+                Label("Detectar sozinho", systemImage: "wand.and.stars").tag(-1)
+                ForEach(conv.perfis) { p in
+                    Text("\(p.nome) · \(Fmt.wh(p.capacidadeWh))").tag(p.id)
+                }
+            }
+            Button {
+                editar = true
+            } label: {
+                Label("Editar baterias…", systemImage: "pencil")
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "battery.75percent")
+                Text(rotulo)
+                Image(systemName: "chevron.up.chevron.down").font(.caption2)
+            }
+            .font(.subheadline.weight(.semibold))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(.thinMaterial, in: Capsule())
+        }
+        .sheet(isPresented: $editar) {
+            NavigationStack {
+                BateriasView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) { Button("OK") { editar = false } }
+                    }
+            }
+            .environmentObject(conv)
+        }
+    }
+
+    private var rotulo: String {
+        let nome = conv.perfilEmUso?.nome ?? "Bateria"
+        guard conv.perfilFixo == nil else { return nome }
+        guard let t = conv.tel, t.esp32v8 else { return nome }
+        return t.perfilConfirmado ? "\(nome) · detectada" : "\(nome) · medindo…"
+    }
+}
+
+/// Lista de baterias (Ajustes › Baterias e o "Editar baterias…" do Painel).
+struct BateriasView: View {
+    @EnvironmentObject var conv: Conversor
+    @State private var editando: PerfilBateria?
+
+    var body: some View {
+        Form {
+            if let t = conv.tel, t.esp32v8 {
+                Section {
+                    LabeledContent("Em uso", value: emUso(t))
+                    if let r = t.rMohm {
+                        LabeledContent("Resistência medida", value: "≈ \(r) mΩ (\(t.rAmostras) medidas)")
+                    }
+                    if let c = t.capEstAh {
+                        LabeledContent("Capacidade estimada", value: "≈ \(Fmt.n(c, 1)) Ah")
+                        if !conv.perfis.contains(where: { abs(log(c / $0.nominalAh)) < 0.3 }) {
+                            Button {
+                                editando = PerfilBateria(id: conv.proximoIdPerfil(), nome: "\(Fmt.n(c, 1)) Ah",
+                                                         nominalAh: (c * 2).rounded() / 2)
+                            } label: {
+                                Label("Criar bateria com ≈ \(Fmt.n(c, 1)) Ah", systemImage: "plus.circle")
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Encaixada agora")
+                } footer: {
+                    Text("A resistência sai das mudanças de carga (ligar ou tirar um aparelho). A capacidade estimada "
+                         + "aparece depois de uns 15% de uso, comparando a tensão em repouso com a carga que passou.")
+                }
+            }
+
+            Section {
+                Picker("Escolha", selection: Binding(
+                    get: { conv.perfilFixo ?? -1 },
+                    set: { (v: Int) in conv.perfilFixo = v < 0 ? nil : v })) {
+                    Text("Detectar sozinho").tag(-1)
+                    ForEach(conv.perfis) { p in Text(p.nome).tag(p.id) }
+                }
+                ForEach(conv.perfis) { p in
+                    Button {
+                        editando = p
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(p.nome).foregroundStyle(.primary)
+                            Text(detalhe(p)).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .onDelete { idx in conv.perfis.remove(atOffsets: idx) }
+                Button {
+                    editando = PerfilBateria(id: conv.proximoIdPerfil(), nome: "", nominalAh: 2)
+                } label: {
+                    Label("Adicionar bateria", systemImage: "plus")
+                }
+                .disabled(conv.perfis.count >= 8)
+            } header: {
+                Text("Baterias")
+            } footer: {
+                Text("Detectar sozinho precisa do ESP32 v8. Ele começa pela última bateria usada e troca quando a medida "
+                     + "não bate. Ele aprende a resistência de cada bateria quando você escolhe ela à mão, e fica "
+                     + "mais certeiro com o tempo. Até 8 baterias.")
+            }
+        }
+        .navigationTitle("Baterias")
+        .sheet(item: $editando) { p in
+            NavigationStack {
+                EditarBateriaView(perfil: p) { novo in
+                    if let i = conv.perfis.firstIndex(where: { $0.id == novo.id }) { conv.perfis[i] = novo }
+                    else { conv.perfis.append(novo) }
+                }
+            }
+        }
+    }
+
+    private func emUso(_ t: Telemetria) -> String {
+        let nome = conv.perfilEmUso?.nome ?? "—"
+        if conv.perfilFixo != nil { return "\(nome) (escolhida)" }
+        return t.perfilConfirmado ? "\(nome) (detectada)" : "\(nome) (ainda medindo)"
+    }
+
+    private func detalhe(_ p: PerfilBateria) -> String {
+        var s = "\(Fmt.n(p.nominalAh, 1)) Ah"
+        if let m = p.medidaWh { s += " · medida \(Fmt.wh(m))" } else { s += " · \(Fmt.wh(p.capacidadeWh)) nominais" }
+        if let r = p.rMohm { s += " · \(r) mΩ" }
+        return s
+    }
+}
+
+struct EditarBateriaView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State var perfil: PerfilBateria
+    let salvar: (PerfilBateria) -> Void
+
+    init(perfil: PerfilBateria, salvar: @escaping (PerfilBateria) -> Void) {
+        _perfil = State(initialValue: perfil)
+        self.salvar = salvar
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("Nome (ex.: 2 Ah de 2022)", text: $perfil.nome)
+                Stepper(value: $perfil.nominalAh, in: 0.5...12, step: 0.5) {
+                    Text("Nominal: \(Fmt.n(perfil.nominalAh, 1)) Ah")
+                }
+            }
+            Section {
+                Toggle("Usar a capacidade medida", isOn: Binding(
+                    get: { perfil.medidaWh != nil },
+                    set: { (v: Bool) in perfil.medidaWh = v ? (perfil.medidaWh ?? perfil.nominalAh * Conversor.tensaoNominal) : nil }))
+                if let m = perfil.medidaWh {
+                    Stepper(value: Binding(get: { m }, set: { (v: Double) in perfil.medidaWh = v }), in: 5...300, step: 0.5) {
+                        Text("Medida: \(Fmt.wh(m))")
+                    }
+                }
+            } footer: {
+                Text("A medida vem do teste de capacidade (aba Capacidade › \"Usar como capacidade de…\").")
+            }
+            if let r = perfil.rMohm {
+                Section {
+                    LabeledContent("Resistência aprendida", value: "\(r) mΩ")
+                    Button("Esquecer (aprende de novo)", role: .destructive) { perfil.rMohm = nil }
+                }
+            }
+        }
+        .navigationTitle(perfil.nome.isEmpty ? "Nova bateria" : perfil.nome)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("Cancelar") { dismiss() } }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Salvar") {
+                    if perfil.nome.trimmingCharacters(in: .whitespaces).isEmpty {
+                        perfil.nome = "\(Fmt.n(perfil.nominalAh, 1)) Ah"
+                    }
+                    salvar(perfil)
+                    dismiss()
+                }
+            }
+        }
+    }
+}
