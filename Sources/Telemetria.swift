@@ -61,6 +61,9 @@ struct Telemetria: Equatable {
     var wifiFalhaRede = 0
     /// ESP32 v9: Wi-Fi desligado pelo app (comando 79).
     var wifiDesligadoApp = false
+    /// ESP32 v9: potência dos rádios escolhida (0 normal, 1 máxima no uso, 2 máxima sempre) e se está na máxima agora.
+    var radioModo: Int? = nil
+    var radioNaMaxima = false
     /// 0 desligado, 1 procurando/conectando, 2 na rede, 3 rede própria.
     var wifiModo: Int { (wifi ?? 0) & 3 }
     var mqttConectado: Bool { (wifi ?? 0) & 4 != 0 }
@@ -285,6 +288,10 @@ struct Telemetria: Equatable {
             t.wifiFalhaRede = Int(b[98] >> 4)
         }
         if b.count >= 100 { t.wifiDesligadoApp = b[99] == 1 }
+        if b.count >= 101 {
+            t.radioModo = Int(b[100] & 3)
+            t.radioNaMaxima = b[100] & 4 != 0
+        }
         return t
     }
 }

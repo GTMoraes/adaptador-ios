@@ -318,6 +318,10 @@ final class Conversor: NSObject, ObservableObject {
         return true
     }
 
+    /// v9: potência dos rádios (0 normal, 1 máxima durante o uso, 2 máxima sempre). Vale também pela internet.
+    @discardableResult
+    func enviarRadio(_ m: UInt8) -> Bool { escreve(Data([0x4A, m])) }
+
     func enviar(_ c: Comando) {
         if !escreve(Data([c.rawValue])) { erro = "Sem conexão com o conversor." }
     }

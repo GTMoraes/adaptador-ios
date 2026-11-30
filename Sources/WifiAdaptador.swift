@@ -195,6 +195,7 @@ struct WifiView: View {
     var body: some View {
         Form {
             nomeAdaptador
+            alcance
             agora
             redes
             redePropria
@@ -235,6 +236,28 @@ struct WifiView: View {
     }
 
     // MARK: seções
+
+    private var alcance: some View {
+        Section {
+            if let t = conv.tel, let m = t.radioModo {
+                Picker("Potência", selection: Binding(get: { m }, set: { conv.enviarRadio(UInt8($0)) })) {
+                    Text("Normal").tag(0)
+                    Text("Máx. no uso").tag(1)
+                    Text("Máx. sempre").tag(2)
+                }
+                .pickerStyle(.segmented)
+                Linha(rotulo: "Agora", valor: t.radioNaMaxima ? "na máxima" : "normal")
+            } else {
+                Text("Precisa do ESP32 v9 mais novo.").foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("Alcance (Bluetooth e Wi-Fi)")
+        } footer: {
+            Text("Normal: Bluetooth +9 dBm, Wi-Fi 13 dBm. Máxima: Bluetooth +20 dBm, Wi-Fi 19,5 dBm (mais ou menos o "
+                 + "dobro do alcance em campo aberto; quem ouve o iPhone continua igual). \"Máx. no uso\" sobe só "
+                 + "durante carga ou descarga. Gasto extra estimado: poucos mW (o rádio transmite em rajadas curtas).")
+        }
+    }
 
     private var nomeAdaptador: some View {
         Section {
