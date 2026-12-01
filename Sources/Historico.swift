@@ -26,6 +26,11 @@ struct Registro: Hashable {
     /// O IP2366 disse que a carga completou (no fim deste minuto).
     var cheia: Bool { flags & 0x04 != 0 }
     var cobreSono: Bool { flags & 0x08 != 0 }
+    /// Só arredondamento do U2 com tudo parado (1–2 mWh, potência ~0): bateria cheia no carregador, em repouso.
+    /// Não abre nem faz parte de sessão (o ESP32 v9.3 nem grava mais).
+    var fantasma: Bool {
+        Int(eBatSai) + Int(eBatEntra) + Int(eCSai) + Int(eCEntra) <= 5 && pMaxDW < 3 && pCMaxDW < 3
+    }
     var inicioT: UInt32 { t >= UInt32(dur) ? t - UInt32(dur) : 0 }
     /// Potência média da bateria no registro (W).
     var potenciaMedia: Double {
@@ -365,7 +370,7 @@ final class Historico: ObservableObject {
             lista.append(montaSessao(atual))
             atual = []
         }
-        for r in regs {
+        for r in regs where !r.fantasma {
             let carga = r.eBatEntra > r.eBatSai
             if let u = atual.last {
                 let uCarga = u.eBatEntra > u.eBatSai
