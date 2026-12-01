@@ -27,6 +27,10 @@ struct AdaptadorAtributos: ActivityAttributes {
         /// v9.4: por onde sai (nil = USB-C; "USB-A"; "USB-C e A"). pUsbc passa a ser a soma das portas,
         /// e vUsbc/iUsbc são os da USB-A quando só ela está em uso.
         var portaSaida: String? = nil
+        /// v9.4: com as duas portas em uso, a USB-A (W, V, A); pUsbc - pA é a USB-C.
+        var pA: Double? = nil
+        var vA: Double? = nil
+        var iA: Double? = nil
     }
 
     var nome: String

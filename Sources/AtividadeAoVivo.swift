@@ -171,6 +171,7 @@ final class AtividadeAoVivo: ObservableObject {
         s.pBat = 0
         s.iUsbc = 0
         s.portaSaida = nil
+        s.pA = nil; s.vA = nil; s.iA = nil
         s.fim = nil
         s.inicioFim = nil
         s.energiaSessao = 0
@@ -392,6 +393,7 @@ final class AtividadeAoVivo: ObservableObject {
         // v9.4: a USB-A entra na potência das portas; só ela: tensão e corrente dela
         let soA = t.soUsbA
         let porta: String? = t.usbaEmUso && !t.carregando ? (soA ? "USB-A" : "USB-C e A") : nil
+        let duas = ativo && porta == "USB-C e A"
 
         return AdaptadorAtributos.ContentState(
             estado: estado,
@@ -410,7 +412,10 @@ final class AtividadeAoVivo: ObservableObject {
             ventoinha: t.ventoinha,
             resumo: emSessao ? nil : resumo,
             atualizado: agora,
-            portaSaida: ativo ? porta : nil)
+            portaSaida: ativo ? porta : nil,
+            pA: duas ? t.pUsbA : nil,
+            vA: duas ? t.usbaV : nil,
+            iA: duas ? t.usbaA : nil)
     }
 
     static func codigo(_ t: Telemetria) -> Int {

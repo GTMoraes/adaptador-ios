@@ -104,6 +104,10 @@ private struct RodapeIlha: View {
                     Text("·").foregroundStyle(.tertiary)
                     Text("efic. \(F.pct(e * 100))")
                 }
+                if let pa = s.pA {                       // v9.4: as duas portas
+                    Text("·").foregroundStyle(.tertiary)
+                    Text("USB-A \(F.w(pa))")
+                }
                 Spacer(minLength: 4)
                 Restante(context: context)
             }
@@ -173,6 +177,21 @@ private struct CartaoBloqueio: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+            }
+
+            if let pa = s.pA, let va = s.vA, let ia = s.iA {
+                // v9.4: as duas portas: o número grande é a soma; aqui, cada uma
+                HStack(spacing: 6) {
+                    Image(systemName: "cable.connector.horizontal")
+                    Text("USB-C \(F.w(max(0, s.pUsbc - pa)))")
+                    Text("·").foregroundStyle(.tertiary)
+                    Text("USB-A \(F.w(pa))")
+                    Text("\(F.v(va)) · \(F.a(ia))").foregroundStyle(.tertiary)
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
             }
 
             HStack(spacing: 14) {

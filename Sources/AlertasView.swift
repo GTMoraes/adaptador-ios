@@ -69,13 +69,14 @@ struct AlertasView: View {
             Toggle(isOn: $conv.prefsAlertas.queda) {
                 VStack(alignment: .leading) {
                     Text("O aparelho passou a puxar menos")
-                    Text("Potência caiu para menos de 60% do pico").font(.caption).foregroundStyle(.secondary)
+                    Text("Potência caiu para menos de 60% do pico (USB-C e USB-A, cada uma por si)")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
             Toggle(isOn: $conv.prefsAlertas.fimDispositivo) {
                 VStack(alignment: .leading) {
                     Text("O aparelho parece quase carregado")
-                    Text("Puxando menos de 25% do pico por 1 minuto").font(.caption).foregroundStyle(.secondary)
+                    Text("Puxando menos de 25% do pico por 1 minuto, em cada porta").font(.caption).foregroundStyle(.secondary)
                 }
             }
         } header: {
@@ -104,7 +105,13 @@ struct AlertasView: View {
 
     private var fimDeSessao: some View {
         Section {
-            Toggle("Parou de alimentar o aparelho", isOn: $conv.prefsAlertas.parouSaida)
+            Toggle(isOn: $conv.prefsAlertas.parouSaida) {
+                VStack(alignment: .leading) {
+                    Text("Parou de alimentar o aparelho")
+                    Text("Com as duas portas em uso, também quando uma delas para (aparelho tirado ou cheio)")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
             Toggle("A bateria parou de carregar antes de encher", isOn: $conv.prefsAlertas.parouEntrada)
             Toggle(isOn: $conv.prefsAlertas.convite) {
                 VStack(alignment: .leading) {
@@ -116,7 +123,8 @@ struct AlertasView: View {
             Toggle(isOn: $conv.prefsAlertas.inicio) {
                 VStack(alignment: .leading) {
                     Text("Começou a alimentar ou a carregar")
-                    Text("Aviso simples, quando não houver convite").font(.caption).foregroundStyle(.secondary)
+                    Text("Aviso simples, quando não houver convite. Com uma porta em uso, também quando a outra começa")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
         } header: {

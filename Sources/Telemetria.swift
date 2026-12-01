@@ -425,10 +425,31 @@ enum EstadoConversor {
 struct Amostra: Identifiable {
     let id = UUID()
     let t: Date
-    let pBat: Double
-    let pUsbc: Double
+    let pBat: Double            // W na bateria (com a estimativa da USB-A)
+    let pUsbc: Double           // W na USB-C
+    var pUsbA: Double = 0       // W na USB-A (v9.4)
     let soc: Double
     let vbat: Double
+}
+
+/// v9.5: o que os gráficos mostram. Juntas: a bateria toda e a soma das portas (o gasto geral).
+/// Uma porta: a parte da bateria que vai para ela e a própria porta (o consumo daquele aparelho).
+/// A parte da USB-A na bateria é estimada (÷ 0,88); a da USB-C é o resto.
+enum VistaPortas: Int, CaseIterable, Identifiable {
+    case juntas, usbC, usbA
+    var id: Int { rawValue }
+    var nome: String { ["Juntas", "USB-C", "USB-A"][rawValue] }
+    var serie: String { ["Portas", "USB-C", "USB-A"][rawValue] }
+    var cor: Color { [Color.cyan, Color.cyan, Color.mint][rawValue] }
+    /// (bateria, porta) em W
+    func valores(pBat: Double, pC: Double, pA: Double) -> (bat: Double, porta: Double) {
+        let batA = pA / Telemetria.eficUsbA
+        switch self {
+        case .juntas: return (pBat, pC + pA)
+        case .usbC:   return (max(0, pBat - batA), pC)
+        case .usbA:   return (batA, pA)
+        }
+    }
 }
 
 // MARK: - Formatação (vírgula decimal)

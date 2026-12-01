@@ -27,12 +27,19 @@ struct Registro: Hashable {
     /// O IP2366 disse que a carga completou (no fim deste minuto).
     var cheia: Bool { flags & 0x04 != 0 }
     var cobreSono: Bool { flags & 0x08 != 0 }
-    /// ESP32 v9.4: a USB-A foi usada: eCSai inclui o que saiu por ela e eBatSai a estimativa da bateria.
+    /// ESP32 v9.4: a USB-A foi usada: eBatSai inclui a estimativa da bateria para ela (na v9.4, eCSai
+    /// também incluía o que saiu por ela).
     var usbA: Bool { flags & 0x40 != 0 }
+    /// ESP32 v9.5: a USB-A separada: pCMaxDW passa a ser os mWh que saíram por ela, e eCSai é só a USB-C.
+    var usbASeparada: Bool { flags & 0x80 != 0 }
+    /// mWh que saíram pela USB-A (0 antes da v9.5; na v9.4 ficaram somados em eCSai).
+    var eASai: UInt16 { usbASeparada ? pCMaxDW : 0 }
+    /// mWh estimados que saíram da bateria para a USB-A (÷ 0,88).
+    var eBatA: Double { Double(eASai) / Telemetria.eficUsbA }
     /// Só arredondamento do U2 com tudo parado (1–2 mWh, potência ~0): bateria cheia no carregador, em repouso.
     /// Não abre nem faz parte de sessão (o ESP32 v9.3 nem grava mais).
     var fantasma: Bool {
-        Int(eBatSai) + Int(eBatEntra) + Int(eCSai) + Int(eCEntra) <= 5 && pMaxDW < 3 && pCMaxDW < 3
+        !usbA && Int(eBatSai) + Int(eBatEntra) + Int(eCSai) + Int(eCEntra) <= 5 && pMaxDW < 3 && pCMaxDW < 3
     }
     var inicioT: UInt32 { t >= UInt32(dur) ? t - UInt32(dur) : 0 }
     /// Potência média da bateria no registro (W).
@@ -81,8 +88,9 @@ struct Registro: Hashable {
 struct SegGrafico {
     let ini: Date
     let fim: Date
-    let pb: Double
-    let pc: Double
+    let pb: Double          // W na bateria (com a estimativa da USB-A)
+    let pc: Double          // W na USB-C (saindo ou entrando)
+    let pa: Double          // W na USB-A (v9.5)
     let soc: Double?
 }
 
@@ -106,6 +114,8 @@ struct Sessao: Identifiable, Hashable {
     let whBatEntrou: Double
     let whCSaiu: Double
     let whCEntrou: Double
+    /// v9.5: Wh que saíram pela USB-A (0 antes; na v9.4 ficaram somados na USB-C).
+    let whASaiu: Double
     let mahSaiu: Int
     let mahEntrou: Int
     let picoW: Double
@@ -118,6 +128,11 @@ struct Sessao: Identifiable, Hashable {
     var temData: Bool { inicio != nil }
     /// v9.4: a USB-A foi usada em algum registro (a saída inclui ela; a bateria tem parte estimada).
     var usbA: Bool { registros.contains { $0.usbA } }
+    /// v9.5: a USB-A separada da USB-C nos registros (dá para ver cada porta).
+    var usbASeparada: Bool { registros.contains { $0.usbASeparada } }
+    /// Wh estimados que saíram da bateria para a USB-A, e o resto (para a USB-C).
+    var whBatA: Double { whASaiu / Telemetria.eficUsbA }
+    var whBatC: Double { max(0, whBatSaiu - whBatA) }
 }
 
 /// Totais de um dia, com as 24 horas.
@@ -127,8 +142,13 @@ struct DiaHist: Identifiable, Hashable {
     var whBatEntrou: Double = 0
     var whCSaiu: Double = 0
     var whCEntrou: Double = 0
+    var whASaiu: Double = 0
     var horaSaiu = [Double](repeating: 0, count: 24)
     var horaEntrou = [Double](repeating: 0, count: 24)
+    /// v9.5: por porta, Wh por hora
+    var horaCSaiu = [Double](repeating: 0, count: 24)
+    var horaCEntrou = [Double](repeating: 0, count: 24)
+    var horaASaiu = [Double](repeating: 0, count: 24)
     var sessoes: [Sessao] = []
     /// v9.4: a USB-A foi usada no dia.
     var usbA = false
@@ -438,6 +458,7 @@ final class Historico: ObservableObject {
             return SegGrafico(ini: ini, fim: fim,
                               pb: Double(max(r.eBatSai, r.eBatEntra)) * 3.6 / dur,
                               pc: Double(max(r.eCSai, r.eCEntra)) * 3.6 / dur,
+                              pa: Double(r.eASai) * 3.6 / dur,
                               soc: r.soc == 255 ? nil : Double(r.soc))
         }.sorted { $0.ini < $1.ini }
         if let f = filtroPerfil { lista = lista.filter { $0.perfil == f } }
@@ -455,10 +476,15 @@ final class Historico: ObservableObject {
             let saiu = Double(r.eBatSai) / 1000, entrou = Double(r.eBatEntra) / 1000
             d.whBatSaiu += saiu
             d.whBatEntrou += entrou
-            d.whCSaiu += Double(r.eCSai) / 1000
-            d.whCEntrou += Double(r.eCEntra) / 1000
+            let cS = Double(r.eCSai) / 1000, cE = Double(r.eCEntra) / 1000, aS = Double(r.eASai) / 1000
+            d.whCSaiu += cS
+            d.whCEntrou += cE
+            d.whASaiu += aS
             d.horaSaiu[h] += saiu
             d.horaEntrou[h] += entrou
+            d.horaCSaiu[h] += cS
+            d.horaCEntrou[h] += cE
+            d.horaASaiu[h] += aS
             porDia[dia] = d
         }
         for s in lista {
@@ -475,13 +501,14 @@ final class Historico: ObservableObject {
     }
 
     private func montaSessao(_ rs: [Registro]) -> Sessao {
-        var saiu = 0.0, entrou = 0.0, cSaiu = 0.0, cEntrou = 0.0, pico = 0.0
+        var saiu = 0.0, entrou = 0.0, cSaiu = 0.0, cEntrou = 0.0, aSaiu = 0.0, pico = 0.0
         var mahS = 0, mahE = 0, seg = 0
         for r in rs {
             saiu += Double(r.eBatSai) / 1000
             entrou += Double(r.eBatEntra) / 1000
             cSaiu += Double(r.eCSai) / 1000
             cEntrou += Double(r.eCEntra) / 1000
+            aSaiu += Double(r.eASai) / 1000
             mahS += Int(r.mahSai)
             mahE += Int(r.mahEntra)
             pico = max(pico, Double(r.pMaxDW) / 10)
@@ -494,7 +521,7 @@ final class Historico: ObservableObject {
                       inicio: data(seg: primeiro.seg, s: primeiro.inicioT),
                       fim: data(seg: ultimo.seg, s: ultimo.t),
                       carga: entrou > saiu,
-                      whBatSaiu: saiu, whBatEntrou: entrou, whCSaiu: cSaiu, whCEntrou: cEntrou,
+                      whBatSaiu: saiu, whBatEntrou: entrou, whCSaiu: cSaiu, whCEntrou: cEntrou, whASaiu: aSaiu,
                       mahSaiu: mahS, mahEntrou: mahE, picoW: pico,
                       socInicio: soc0, socFim: soc1,
                       segundos: Int(ultimo.t) - Int(primeiro.inicioT),
@@ -565,12 +592,13 @@ final class Historico: ObservableObject {
     func csv() -> String {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime]
-        var linhas = ["seq;data_fim;segmento;relogio_s;duracao_s;bat_saiu_mWh;bat_entrou_mWh;usbc_saiu_mWh;usbc_entrou_mWh;mAh_saiu;mAh_entrou;soc;tensao_V;pico_W"]
+        var linhas = ["seq;data_fim;segmento;relogio_s;duracao_s;bat_saiu_mWh;bat_entrou_mWh;usbc_saiu_mWh;usbc_entrou_mWh;mAh_saiu;mAh_entrou;soc;tensao_V;pico_W;usba_saiu_mWh;usba"]
         for r in registros {
             let quando = data(seg: r.seg, s: r.t).map { f.string(from: $0) } ?? ""
             let soc = r.soc == 255 ? "" : String(r.soc)
             linhas.append("\(r.seq);\(quando);\(r.seg);\(r.t);\(r.dur);\(r.eBatSai);\(r.eBatEntra);\(r.eCSai);\(r.eCEntra);"
-                          + "\(r.mahSai);\(r.mahEntra);\(soc);\(Double(r.vbat10mV) / 100);\(Double(r.pMaxDW) / 10)")
+                          + "\(r.mahSai);\(r.mahEntra);\(soc);\(Double(r.vbat10mV) / 100);\(Double(r.pMaxDW) / 10);"
+                          + "\(r.eASai);\(r.usbASeparada ? "separada" : (r.usbA ? "somada na USB-C" : ""))")
         }
         return linhas.joined(separator: "\n")
     }

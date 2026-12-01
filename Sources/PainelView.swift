@@ -22,7 +22,7 @@ struct PainelView: View {
                         }
                         if t.usbaV != nil { cartaoUsbA(t) }
                         cartaoEficiencia(t)
-                        GraficoPainelView(g: grafico)
+                        GraficoPainelView(g: grafico, temUsbA: t.usbaV != nil)
                         cartaoEnergia(t)
                         detalhes(t)
                     } else {
@@ -246,6 +246,7 @@ struct PontoG: Identifiable {
     let t: Date
     let pBat: Double
     let pUsbc: Double
+    var pUsbA: Double = 0       // v9.5
     let soc: Double
 }
 
@@ -283,7 +284,7 @@ final class GraficoPainel: ObservableObject {
         let agora = Date()
         let corte = agora.addingTimeInterval(-24 * 3600)
         let vivos = Conversor.shared.historico.filter { $0.t >= corte }
-        var saida: [(t: Date, pb: Double, pc: Double, soc: Double)] = []
+        var saida: [(t: Date, pb: Double, pc: Double, pa: Double, soc: Double)] = []
         saida.reserveCapacity(2000)
 
         // 1) onde os pacotes ao vivo faltam: os registros do ESP32 (zeros quando parado)
@@ -307,33 +308,36 @@ final class GraficoPainel: ObservableObject {
                 let ini = max(x.ini, a), fim = min(x.fim, b)
                 // o ESP32 não grava parado: registros seguidos se encostam; um vão é pausa (desce a zero)
                 if ini.timeIntervalSince(anterior) > 5 {
-                    saida.append((anterior.addingTimeInterval(1), 0, 0, soc))
-                    saida.append((ini.addingTimeInterval(-1), 0, 0, soc))
+                    saida.append((anterior.addingTimeInterval(1), 0, 0, 0, soc))
+                    saida.append((ini.addingTimeInterval(-1), 0, 0, 0, soc))
                 }
                 // um ponto no meio do registro (a média dele): a linha passa suave de um registro ao outro,
                 // em vez de degraus
-                saida.append((ini.addingTimeInterval(fim.timeIntervalSince(ini) / 2), x.pb, x.pc, soc))
+                saida.append((ini.addingTimeInterval(fim.timeIntervalSince(ini) / 2), x.pb, x.pc, x.pa, soc))
                 anterior = fim
                 k += 1
             }
             // até o agora sem pacote ao vivo: o registro em andamento ainda não chegou (até 60 s)
             if b.timeIntervalSince(anterior) > (b == agora ? 65 : 5) {
-                saida.append((anterior.addingTimeInterval(1), 0, 0, soc))
-                saida.append((b.addingTimeInterval(-1), 0, 0, soc))
+                saida.append((anterior.addingTimeInterval(1), 0, 0, 0, soc))
+                saida.append((b.addingTimeInterval(-1), 0, 0, 0, soc))
             }
         }
 
         // 2) os pacotes ao vivo, um a um (o app guarda a última hora)
-        for a in vivos { saida.append((a.t, a.pBat, a.pUsbc, a.soc)) }
+        for a in vivos { saida.append((a.t, a.pBat, a.pUsbc, a.pUsbA, a.soc)) }
 
         saida.sort { $0.t < $1.t }
         pts = saida.enumerated().map { PontoG(id: $0.offset, t: $0.element.t, pBat: $0.element.pb,
-                                              pUsbc: $0.element.pc, soc: $0.element.soc) }
+                                              pUsbc: $0.element.pc, pUsbA: $0.element.pa, soc: $0.element.soc) }
     }
 }
 
 struct GraficoPainelView: View {
     @ObservedObject var g: GraficoPainel
+    /// ESP32 v9.4+: mostra o seletor das portas (Juntas, USB-C, USB-A).
+    var temUsbA = false
+    @State private var vista = VistaPortas.juntas
     @State private var janelaMin = 5           // 0 = esta sessão
     @State private var fimFixo: Date?          // fim da janela escolhido com o dedo; nil = acompanha o agora
     @State private var fimNoArraste: Date?
@@ -344,7 +348,7 @@ struct GraficoPainelView: View {
     /// "Esta sessão": do fim para trás, o trecho com potência passando (pausas de até 3 min não cortam).
     /// Sem nada passando agora, a última sessão.
     private func trechoDaSessao(_ pts: [PontoG]) -> ClosedRange<Date>? {
-        let ativo: (PontoG) -> Bool = { $0.pBat > 0.5 || $0.pUsbc > 0.5 }
+        let ativo: (PontoG) -> Bool = { $0.pBat > 0.5 || $0.pUsbc > 0.5 || $0.pUsbA > 0.5 }
         guard let ultimo = pts.last(where: ativo) else { return nil }
         var inicio = ultimo.t, visto = ultimo.t
         for p in pts.reversed() where p.t <= ultimo.t && ativo(p) {
@@ -370,15 +374,15 @@ struct GraficoPainelView: View {
         guard dentro.count > maximo else { return dentro }
         let fatia = f.upperBound.timeIntervalSince(f.lowerBound) / Double(maximo)
         var saida: [PontoG] = []
-        var chave = Int.min, n = 0.0, t0 = dentro[0].t, b = 0.0, c = 0.0, s = 0.0
+        var chave = Int.min, n = 0.0, t0 = dentro[0].t, b = 0.0, c = 0.0, a = 0.0, s = 0.0
         func fecha() {
-            if n > 0 { saida.append(PontoG(id: saida.count, t: t0, pBat: b / n, pUsbc: c / n, soc: s / n)) }
-            n = 0; b = 0; c = 0; s = 0
+            if n > 0 { saida.append(PontoG(id: saida.count, t: t0, pBat: b / n, pUsbc: c / n, pUsbA: a / n, soc: s / n)) }
+            n = 0; b = 0; c = 0; a = 0; s = 0
         }
         for p in dentro {
             let k = Int(floor(p.t.timeIntervalSince(f.lowerBound) / fatia))
             if k != chave { fecha(); chave = k; t0 = p.t }
-            n += 1; b += p.pBat; c += p.pUsbc; s += p.soc
+            n += 1; b += p.pBat; c += p.pUsbc; a += p.pUsbA; s += p.soc
         }
         fecha()
         return saida
@@ -403,19 +407,27 @@ struct GraficoPainelView: View {
                 Text("Carga").tag(1)
             }
             .pickerStyle(.segmented)
+            // v9.5: as portas juntas (o gasto geral) ou uma só (o consumo daquele aparelho)
+            let v = temUsbA ? vista : .usbC
+            if temUsbA && grafico == 0 {
+                Picker("Portas", selection: $vista) {
+                    ForEach(VistaPortas.allCases) { Text($0.nome).tag($0) }
+                }
+                .pickerStyle(.segmented)
+            }
             if let f = faixa, mostrar.count >= 2 {
                 Group {
                     if grafico == 0 {
                         Chart(mostrar) { a in
-                            LineMark(x: .value("Hora", a.t), y: .value("W", a.pBat))
+                            let x = v.valores(pBat: a.pBat, pC: a.pUsbc, pA: a.pUsbA)
+                            LineMark(x: .value("Hora", a.t), y: .value("W", x.bat))
                                 .foregroundStyle(by: .value("Série", "Bateria"))
                                 .interpolationMethod(.monotone)
-                            // v9.4: USB-C e USB-A somadas (o que sai pelas portas, ou entra pela USB-C na carga)
-                            LineMark(x: .value("Hora", a.t), y: .value("W", a.pUsbc))
-                                .foregroundStyle(by: .value("Série", "Portas"))
+                            LineMark(x: .value("Hora", a.t), y: .value("W", x.porta))
+                                .foregroundStyle(by: .value("Série", v.serie))
                                 .interpolationMethod(.monotone)
                         }
-                        .chartForegroundStyleScale(["Bateria": Color.orange, "Portas": Color.cyan])
+                        .chartForegroundStyleScale(domain: ["Bateria", v.serie], range: [Color.orange, v.cor])
                         .chartYAxisLabel("W")
                         .chartXScale(domain: f)
                         .chartPlotStyle { area in area.clipped() }      // a linha não passa da borda

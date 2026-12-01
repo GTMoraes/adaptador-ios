@@ -914,7 +914,7 @@ final class Conversor: NSObject, ObservableObject {
         if t.seq != ultimoSeq, t.dadosFrescos {
             ultimoSeq = t.seq
             historico.append(Amostra(t: Date(), pBat: t.descarregando || t.carregando ? t.pBat : 0,
-                                     pUsbc: t.pPortas, soc: t.soc, vbat: t.vbat))   // v9.4: com a USB-A
+                                     pUsbc: t.pUsbc, pUsbA: t.pUsbA, soc: t.soc, vbat: t.vbat))   // v9.5: cada porta
             if historico.count > 3600 { historico.removeFirst(historico.count - 3600) }
             processaTeste(t)
 

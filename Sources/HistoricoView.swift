@@ -193,16 +193,34 @@ struct HistoricoView: View {
 
 struct DiaView: View {
     let dia: DiaHist
+    @State private var vista = VistaPortas.juntas
+
+    /// v9.5: Wh por hora da bateria (juntas) ou de uma porta.
+    private var porHora: (entrou: [Double], saiu: [Double]) {
+        switch dia.whASaiu > 0 ? vista : .juntas {
+        case .juntas: return (dia.horaEntrou, dia.horaSaiu)
+        case .usbC:   return (dia.horaCEntrou, dia.horaCSaiu)
+        case .usbA:   return ([Double](repeating: 0, count: 24), dia.horaASaiu)
+        }
+    }
 
     var body: some View {
-        List {
+        let ph = porHora
+        let ambas = dia.whASaiu > 0
+        return List {
             Section {
+                if ambas {
+                    Picker("Portas", selection: $vista) {
+                        ForEach(VistaPortas.allCases) { Text($0.nome).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                }
                 Chart {
                     ForEach(0..<24, id: \.self) { h in
-                        BarMark(x: .value("Hora", String(format: "%02d", h)), y: .value("Wh", dia.horaEntrou[h]))
-                            .foregroundStyle(by: .value("Bateria", "Entrou"))
-                        BarMark(x: .value("Hora", String(format: "%02d", h)), y: .value("Wh", -dia.horaSaiu[h]))
-                            .foregroundStyle(by: .value("Bateria", "Saiu"))
+                        BarMark(x: .value("Hora", String(format: "%02d", h)), y: .value("Wh", ph.entrou[h]))
+                            .foregroundStyle(by: .value("Sentido", "Entrou"))
+                        BarMark(x: .value("Hora", String(format: "%02d", h)), y: .value("Wh", -ph.saiu[h]))
+                            .foregroundStyle(by: .value("Sentido", "Saiu"))
                     }
                 }
                 .chartForegroundStyleScale(["Entrou": Color.green, "Saiu": Color.orange])
@@ -219,15 +237,24 @@ struct DiaView: View {
                 }
                 .frame(height: 180)
             } header: {
-                Text("Por hora (Wh)")
+                Text("Por hora (Wh)" + (ambas ? (vista == .juntas ? " · bateria" : " · " + vista.nome) : ""))
             }
             Section("Bateria") {
-                Linha(rotulo: "Saiu", valor: Fmt.wh(dia.whBatSaiu))
+                Linha(rotulo: "Saiu", valor: (dia.usbA ? "≈ " : "") + Fmt.wh(dia.whBatSaiu))
                 Linha(rotulo: "Entrou", valor: Fmt.wh(dia.whBatEntrou))
             }
-            Section(dia.usbA ? "USB-C e USB-A" : "USB-C") {
+            // na v9.4 a USB-A ficava somada na USB-C; da v9.5 em diante, cada uma
+            Section(dia.usbA && !ambas ? "USB-C e USB-A" : "USB-C") {
                 Linha(rotulo: "Saiu", valor: Fmt.wh(dia.whCSaiu))
                 Linha(rotulo: "Entrou", valor: Fmt.wh(dia.whCEntrou))
+            }
+            if ambas {
+                Section("USB-A") {
+                    Linha(rotulo: "Saiu", valor: Fmt.wh(dia.whASaiu))
+                }
+                Section("As duas portas") {
+                    Linha(rotulo: "Saiu", valor: Fmt.wh(dia.whCSaiu + dia.whASaiu))
+                }
             }
             Section("Sessões") {
                 ForEach(dia.sessoes) { s in
@@ -273,6 +300,8 @@ struct LinhaSessao: View {
         var p: [String] = [Fmt.duracao(TimeInterval(sessao.segundos))]
         if let a = sessao.socInicio, let b = sessao.socFim { p.append("\(a)% → \(b)%") }
         p.append("pico " + Fmt.w(sessao.picoW))
+        if sessao.whASaiu > 0.005 { p.append("USB-A " + Fmt.wh(sessao.whASaiu)) }     // v9.5
+        else if sessao.usbA { p.append("com USB-A") }
         if sessao.perfil != 0 { p.append(conv.nomeDaBateria(sessao.perfil)) }
         return p.joined(separator: " · ")
     }
@@ -289,6 +318,7 @@ struct SessaoView: View {
     @State private var inicioZoom = 0.0        // minuto onde a janela começa (com o dedo)
     @State private var inicioNoArraste: Double?
     @State private var largura: CGFloat = 330
+    @State private var vista = VistaPortas.juntas
 
     init(sessao: Sessao) { inicial = sessao }
 
@@ -303,15 +333,29 @@ struct SessaoView: View {
         let faixa = comZoom ? ini...(ini + Double(zoom)) : 0...total
         let visiveis = SessaoView.reduz(comZoom ? pts.filter { $0.minuto >= ini - 1 && $0.minuto <= ini + Double(zoom) + 1 }
                                                 : pts, em: faixa)
-        List {
+        // v9.5: as portas juntas ou uma só (só com a USB-A separada nos registros); na v9.4, somadas
+        let v: VistaPortas = sessao.usbASeparada ? vista : (sessao.usbA ? .juntas : .usbC)
+        return List {
             Section {
+                if sessao.usbASeparada {
+                    Picker("Portas", selection: $vista) {
+                        ForEach(VistaPortas.allCases) { Text($0.nome).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                }
                 Chart {
                     ForEach(visiveis, id: \.id) { p in
-                        LineMark(x: .value("Minuto", p.minuto), y: .value("W", p.watts))
-                            .foregroundStyle(sessao.carga ? Color.green : Color.orange)
+                        let x = v.valores(pBat: p.bat, pC: p.c, pA: p.a)
+                        LineMark(x: .value("Minuto", p.minuto), y: .value("W", x.bat))
+                            .foregroundStyle(by: .value("Série", "Bateria"))
+                            .interpolationMethod(.monotone)
+                        LineMark(x: .value("Minuto", p.minuto), y: .value("W", x.porta))
+                            .foregroundStyle(by: .value("Série", v.serie))
                             .interpolationMethod(.monotone)
                     }
                 }
+                .chartForegroundStyleScale(domain: ["Bateria", v.serie],
+                                           range: [sessao.carga ? Color.green : Color.orange, v.cor])
                 .chartXScale(domain: faixa)
                 .chartPlotStyle { area in area.clipped() }
                 .chartXAxisLabel("minutos")
@@ -345,7 +389,7 @@ struct SessaoView: View {
                     .onChange(of: zoom) { _, _ in inicioZoom = 0 }
                 }
             } header: {
-                Text("Potência na bateria (média de cada registro)")
+                Text("Potência (média de cada registro)")
             }
             Section("Resumo") {
                 Linha(rotulo: "Início", valor: sessao.inicio.map { $0.formatted(date: .abbreviated, time: .shortened) }
@@ -367,18 +411,25 @@ struct SessaoView: View {
                         }
                     }
                 }
-                // v9.4: com a USB-A, o que saiu da bateria tem parte estimada e a saída soma as duas portas
+                // v9.4: com a USB-A, o que saiu da bateria tem parte estimada; na v9.4 a USB-A ficava somada
+                // na USB-C, da v9.5 em diante cada porta tem a sua linha
                 Linha(rotulo: "Bateria", valor: (sessao.usbA ? "≈ −" : "−") + Fmt.wh(sessao.whBatSaiu)
                       + " · +" + Fmt.wh(sessao.whBatEntrou))
-                Linha(rotulo: sessao.usbA ? "USB-C e USB-A" : "USB-C",
+                Linha(rotulo: sessao.usbA && !sessao.usbASeparada ? "USB-C e USB-A" : "USB-C",
                       valor: "−" + Fmt.wh(sessao.whCSaiu) + " · +" + Fmt.wh(sessao.whCEntrou))
+                if sessao.usbASeparada {
+                    Linha(rotulo: "USB-A", valor: "−" + Fmt.wh(sessao.whASaiu))
+                    if sessao.whCSaiu > 0.005 {
+                        Linha(rotulo: "As duas portas", valor: "−" + Fmt.wh(sessao.whCSaiu + sessao.whASaiu))
+                    }
+                }
                 Linha(rotulo: "Carga", valor: "−\(sessao.mahSaiu) mAh · +\(sessao.mahEntrou) mAh")
                 if let a = sessao.socInicio, let b = sessao.socFim {
                     Linha(rotulo: "Porcentagem", valor: "\(a)% → \(b)%")
                 }
                 Linha(rotulo: "Pico", valor: Fmt.w(sessao.picoW))
                 if let e = eficiencia {
-                    Linha(rotulo: "Eficiência", valor: Fmt.pct(e * 100))
+                    Linha(rotulo: sessao.usbASeparada ? "Eficiência da USB-C" : "Eficiência", valor: Fmt.pct(e * 100))
                 }
             }
             if sessao.whBatSaiu + sessao.whBatEntrou > 0.5 {
@@ -439,7 +490,9 @@ struct SessaoView: View {
     private struct Ponto {
         var id = 0
         let minuto: Double
-        let watts: Double
+        var bat = 0.0           // W na bateria (com a estimativa da USB-A)
+        var c = 0.0             // W na USB-C (saindo ou entrando)
+        var a = 0.0             // W na USB-A (v9.5)
     }
 
     /// Um ponto no meio de cada registro (a média dele). Pausa no meio da sessão (o ESP32 não grava
@@ -451,10 +504,12 @@ struct SessaoView: View {
         var anterior: Registro?
         for r in sessao.registros {
             if let u = anterior, r.inicioT > u.t + 5 {
-                saida.append(Ponto(minuto: m(u.t + 1), watts: 0))
-                saida.append(Ponto(minuto: m(r.inicioT - 1), watts: 0))
+                saida.append(Ponto(minuto: m(u.t + 1)))
+                saida.append(Ponto(minuto: m(r.inicioT - 1)))
             }
-            saida.append(Ponto(minuto: (m(r.inicioT) + m(r.t)) / 2, watts: r.potenciaMedia))
+            let dur = max(1, Double(r.dur))
+            saida.append(Ponto(minuto: (m(r.inicioT) + m(r.t)) / 2, bat: r.potenciaMedia,
+                               c: Double(max(r.eCSai, r.eCEntra)) * 3.6 / dur, a: Double(r.eASai) * 3.6 / dur))
             anterior = r
         }
         for i in saida.indices { saida[i].id = i }
@@ -468,24 +523,26 @@ struct SessaoView: View {
         guard pts.count > maximo else { return pts }
         let fatia = max(1e-9, (f.upperBound - f.lowerBound) / Double(maximo))
         var saida: [Ponto] = []
-        var chave = Int.min, n = 0.0, soma = 0.0, mSoma = 0.0
+        var chave = Int.min, n = 0.0, b = 0.0, c = 0.0, a = 0.0, mSoma = 0.0
         func fecha() {
-            if n > 0 { saida.append(Ponto(id: saida.count, minuto: mSoma / n, watts: soma / n)) }
-            n = 0; soma = 0; mSoma = 0
+            if n > 0 { saida.append(Ponto(id: saida.count, minuto: mSoma / n, bat: b / n, c: c / n, a: a / n)) }
+            n = 0; b = 0; c = 0; a = 0; mSoma = 0
         }
         for p in pts {
             let k = Int(floor((p.minuto - f.lowerBound) / fatia))
             if k != chave { fecha(); chave = k }
-            n += 1; soma += p.watts; mSoma += p.minuto
+            n += 1; b += p.bat; c += p.c; a += p.a; mSoma += p.minuto
         }
         fecha()
         return saida
     }
 
     private var eficiencia: Double? {
-        if sessao.usbA { return nil }          // v9.4: a bateria na USB-A é estimada
+        // v9.4: com a USB-A somada na USB-C, não dá para separar; v9.5: só a USB-C (a parte da bateria que
+        // foi para ela é o que saiu menos a estimativa da USB-A)
+        if sessao.usbA && !sessao.usbASeparada { return nil }
         if sessao.carga, sessao.whCEntrou > 0.05 { return min(1, sessao.whBatEntrou / sessao.whCEntrou) }
-        if !sessao.carga, sessao.whBatSaiu > 0.05 { return min(1, sessao.whCSaiu / sessao.whBatSaiu) }
+        if !sessao.carga, sessao.whCSaiu > 0.05, sessao.whBatC > 0.05 { return min(1, sessao.whCSaiu / sessao.whBatC) }
         return nil
     }
 
