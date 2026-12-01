@@ -75,6 +75,15 @@ struct Registro: Hashable {
     }
 }
 
+/// Um registro com hora, para o gráfico do Painel.
+struct SegGrafico {
+    let ini: Date
+    let fim: Date
+    let pb: Double
+    let pc: Double
+    let soc: Double?
+}
+
 /// Ligação entre o relógio de um segmento do ESP32 e a hora de verdade.
 /// Automática a cada conexão (o celular sabe a hora), ou manual (você define a data de uma carga).
 struct Ancora: Codable, Hashable {
@@ -147,7 +156,11 @@ final class Historico: ObservableObject {
     private var relogioStatus: (s: UInt32, em: Date)?
 
     private var brutos: [UInt32: Data] = [:]
-    private var ancoras: [Ancora] = []
+    private var ancoras: [Ancora] = [] { didSet { ancorasPorSeg = nil } }
+    /// Âncoras separadas por segmento e em ordem (data() é chamada para cada registro: não refaz a cada vez).
+    private var ancorasPorSeg: [UInt16: [Ancora]]?
+    /// v9.3: cada registro com hora, pronto para o gráfico do Painel (sem os fantasmas), em ordem.
+    @Published private(set) var segmentosGrafico: [SegGrafico] = []
     /// Bateria escolhida à mão por registro (seq → id do perfil, 4 bits), vale sobre a que o ESP32 gravou.
     private var perfilManual: [UInt32: UInt8] = [:]
     private var enviar: ((Data) -> Void)?
@@ -337,7 +350,10 @@ final class Historico: ObservableObject {
     /// Data de um instante (relógio do segmento). Interpola entre âncoras (corrige o atraso
     /// ou adiantamento do relógio do ESP32); fora delas, conta 1 s por segundo.
     func data(seg: UInt16, s: UInt32) -> Date? {
-        let a = ancoras.filter { $0.seg == seg }.sorted { $0.s < $1.s }
+        if ancorasPorSeg == nil {
+            ancorasPorSeg = Dictionary(grouping: ancoras, by: \.seg).mapValues { $0.sorted { $0.s < $1.s } }
+        }
+        let a = ancorasPorSeg?[seg] ?? []
         guard let primeira = a.first, let ultima = a.last else { return nil }
         if s <= primeira.s { return primeira.data.addingTimeInterval(-Double(primeira.s - s)) }
         if s >= ultima.s { return ultima.data.addingTimeInterval(Double(s - ultima.s)) }
@@ -395,6 +411,14 @@ final class Historico: ObservableObject {
         }
         fecha()
         perfisVistos = Array(Set(regs.map(\.perfil))).sorted()
+        segmentosGrafico = regs.compactMap { r -> SegGrafico? in
+            guard !r.fantasma, let fim = data(seg: r.seg, s: r.t), let ini = data(seg: r.seg, s: r.inicioT) else { return nil }
+            let dur = max(1, Double(r.dur))
+            return SegGrafico(ini: ini, fim: fim,
+                              pb: Double(max(r.eBatSai, r.eBatEntra)) * 3.6 / dur,
+                              pc: Double(max(r.eCSai, r.eCEntra)) * 3.6 / dur,
+                              soc: r.soc == 255 ? nil : Double(r.soc))
+        }.sorted { $0.ini < $1.ini }
         if let f = filtroPerfil { lista = lista.filter { $0.perfil == f } }
         sessoes = lista.reversed()
         semData = lista.filter { !$0.temData }
