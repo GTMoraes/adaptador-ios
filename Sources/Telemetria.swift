@@ -64,6 +64,23 @@ struct Telemetria: Equatable {
     /// ESP32 v9: potência dos rádios escolhida (0 normal, 1 máxima no uso, 2 máxima sempre) e se está na máxima agora.
     var radioModo: Int? = nil
     var radioNaMaxima = false
+    /// ESP32 v9: diagnóstico do TLS do MQTT (códigos do esp-tls e do mbedTLS), memória livre e servidor em uso.
+    var tlsErro = 0
+    var mbedErro = 0
+    var heapLivreKb: Int? = nil
+    var mqttViaLocal = false
+    var tlsDiagnostico: String? {
+        guard tlsErro != 0 || mbedErro != 0 else { return nil }
+        var s = String(format: "TLS 0x%X · mbedTLS -0x%X", tlsErro, mbedErro)
+        switch mbedErro {
+        case 0x2700: s += " (certificado não conferiu)"
+        case 0x7780: s += " (o servidor recusou)"
+        case 0x0010, 0x3F80, 0x2880, 0x4D80, 0x6F80, 0x7F00: s += " (faltou memória)"
+        case 0x0050, 0x004C, 0x0052: s += " (a conexão caiu)"
+        default: break
+        }
+        return s
+    }
     /// 0 desligado, 1 procurando/conectando, 2 na rede, 3 rede própria.
     var wifiModo: Int { (wifi ?? 0) & 3 }
     var mqttConectado: Bool { (wifi ?? 0) & 4 != 0 }
@@ -291,6 +308,12 @@ struct Telemetria: Equatable {
         if b.count >= 101 {
             t.radioModo = Int(b[100] & 3)
             t.radioNaMaxima = b[100] & 4 != 0
+        }
+        if b.count >= 107 {
+            t.tlsErro = u16(101)
+            t.mbedErro = u16(103)
+            t.heapLivreKb = Int(b[105])
+            t.mqttViaLocal = b[106] == 1
         }
         return t
     }

@@ -66,6 +66,7 @@ extension Conversor {
             escreveBLE(Data([op, UInt8(u.count)] + u))
         }
         campo(0x72, mqttURL.trimmingCharacters(in: .whitespaces), 64)
+        campo(0x77, (UserDefaults.standard.string(forKey: "mqttLocal") ?? "").trimmingCharacters(in: .whitespaces), 64)
         campo(0x73, mqttUsuario.trimmingCharacters(in: .whitespaces), 32)
         campo(0x74, Chaveiro.le("mqttSenha") ?? "", 64)
         campo(0x75, c.apNome.trimmingCharacters(in: .whitespaces).isEmpty ? "Adaptador-USBC" : c.apNome, 32)
@@ -182,6 +183,7 @@ struct WifiView: View {
     @State private var servidor = ""
     @State private var usuario = ""
     @State private var senhaMQTT = ""
+    @State private var servidorLocal = UserDefaults.standard.string(forKey: "mqttLocal") ?? ""
     @State private var carregou = false
     @State private var aviso: String?
     @State private var mostrarRedes = false
@@ -311,8 +313,14 @@ struct WifiView: View {
                         .foregroundStyle(.orange)
                 }
                 Linha(rotulo: "Adaptador na internet", valor: internetDoAdaptador(t))
-                if t.mqttErro == 3 {
-                    Linha(rotulo: "Maior bloco de memória livre", valor: "\(t.heapKb) KB (precisa de ~20)")
+                if t.mqttConectado {
+                    Linha(rotulo: "Servidor", valor: t.mqttViaLocal ? "o da rede de casa" : "o da internet")
+                }
+                if !t.mqttConectado, let d = t.tlsDiagnostico {
+                    Linha(rotulo: "Detalhe do erro", valor: d)
+                }
+                if let l = t.heapLivreKb, t.mqttErro != 0 {
+                    Linha(rotulo: "Memória livre", valor: "\(l) KB (maior bloco \(t.heapKb) KB)")
                 }
                 Linha(rotulo: "Configuração", valor: t.wifiCfgVersao == 0 ? "padrão de fábrica"
                       : t.wifiCfgVersao == conv.wifiCfg.versao & 0xFFFF ? "em dia (versão \(t.wifiCfgVersao))"
@@ -404,13 +412,20 @@ struct WifiView: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
             SecureField("Senha", text: $senhaMQTT)
+            TextField("Servidor na rede de casa (opcional)", text: $servidorLocal)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+                .onChange(of: servidorLocal) { _, v in UserDefaults.standard.set(v, forKey: "mqttLocal") }
             if remotoComErro {
                 Button("Tentar conectar agora") { conv.reconectarRemoto() }
             }
         } header: {
             Text("Acesso pela internet (MQTT)")
         } footer: {
-            Text("O mesmo usuário vale para o adaptador e para este iPhone (usuário do Home Assistant, como o do "
+            Text("Servidor na rede de casa: só o adaptador usa, sem conexão segura (sobra memória no ESP32). Ex.: "
+                 + "mqtt://IP-do-Home-Assistant:1883. Ele tenta esse primeiro; se falhar duas vezes, vai pelo da internet. "
+                 + "O mesmo usuário vale para o adaptador e para este iPhone (usuário do Home Assistant, como o do "
                  + "ventilador). Com o app aberto e sem Bluetooth há 5 s, o app entra pela internet; perto, o "
                  + "Bluetooth volta a mandar. Pela internet não dá para atualizar o ESP32 nem mudar o Wi-Fi.")
         }
