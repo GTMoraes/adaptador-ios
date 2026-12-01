@@ -69,7 +69,22 @@ struct Telemetria: Equatable {
     var mbedErro = 0
     var heapLivreKb: Int? = nil
     var mqttViaLocal = false
+    /// v9.1: 2 = manda ao Worker por http assinado (tlsErro passa a ser o último código HTTP).
+    var mqttVia = 0
+    var envioHttp: Bool { mqttVia == 2 }
     var tlsDiagnostico: String? {
+        if envioHttp {
+            switch tlsErro {
+            case 0, 200: return nil
+            case 301, 302, 307, 308:
+                return "HTTP \(tlsErro): o Cloudflare mandou para https (desligue \"Always Use HTTPS\"; veja o FASE2.md)"
+            case 401: return "HTTP 401: a chave do adaptador não é a mesma do Worker (segredo CHAVE)"
+            case 404: return "HTTP 404: endereço errado (termina em /e?)"
+            case 500: return "HTTP 500: falta o segredo CHAVE no Worker"
+            case 502: return "HTTP 502: o Worker não alcançou o MQTT"
+            default: return "HTTP \(tlsErro)"
+            }
+        }
         guard tlsErro != 0 || mbedErro != 0 else { return nil }
         var s = String(format: "TLS 0x%X · mbedTLS -0x%X", tlsErro, mbedErro)
         switch mbedErro {
@@ -90,6 +105,17 @@ struct Telemetria: Equatable {
     var mqttPausado: Bool { (wifi ?? 0) & 64 != 0 }
     var mqttSemSenha: Bool { (wifi ?? 0) & 128 != 0 }
     var mqttErroTexto: String? {
+        if envioHttp {
+            switch mqttErro {
+            case 1: return "falta a chave ou o endereço"
+            case 2: return "chave recusada"
+            case 3: return "sem memória"
+            case 4: return "não achou o endereço"
+            case 5: return "resposta inesperada do servidor"
+            case 6: return "o servidor não respondeu"
+            default: return nil
+            }
+        }
         switch mqttErro {
         case 1: return "falta a senha"
         case 2: return "usuário ou senha recusados"
@@ -314,6 +340,7 @@ struct Telemetria: Equatable {
             t.mbedErro = u16(103)
             t.heapLivreKb = Int(b[105])
             t.mqttViaLocal = b[106] == 1
+            t.mqttVia = Int(b[106])
         }
         return t
     }

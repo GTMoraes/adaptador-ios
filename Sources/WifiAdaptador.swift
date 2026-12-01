@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // v9: Wi-Fi do adaptador. As redes e a rede própria vão ao ESP32 pelo Bluetooth (comandos
 // 0x70–0x7F, nunca pela internet). As senhas ficam no Keychain do iPhone e na memória do ESP32.
@@ -65,10 +66,10 @@ extension Conversor {
             let u = Conversor.bytes(s, max: m)
             escreveBLE(Data([op, UInt8(u.count)] + u))
         }
-        campo(0x72, mqttURL.trimmingCharacters(in: .whitespaces), 64)
-        campo(0x77, (UserDefaults.standard.string(forKey: "mqttLocal") ?? "").trimmingCharacters(in: .whitespaces), 64)
-        campo(0x73, mqttUsuario.trimmingCharacters(in: .whitespaces), 32)
-        campo(0x74, Chaveiro.le("mqttSenha") ?? "", 64)
+        // v9.1: 72 = endereço do Worker (http), 74 = chave do adaptador (64 hexa). 73 não é mais usado.
+        campo(0x72, enderecoAdaptador.trimmingCharacters(in: .whitespaces), 64)
+        campo(0x73, "adaptador", 32)
+        campo(0x74, Chaveiro.chaveAdaptadorHex ?? "", 64)
         campo(0x75, c.apNome.trimmingCharacters(in: .whitespaces).isEmpty ? "Adaptador-USBC" : c.apNome, 32)
         escreveBLE(Data([0x76, UInt8(max(0, min(120, c.apMin))), UInt8((c.usarRedes ? 1 : 0) | (c.redePropria ? 2 : 0))]))
         let v = UInt16(c.versao & 0xFFFF)
@@ -79,7 +80,8 @@ extension Conversor {
 
     /// Salva no iPhone e manda ao adaptador se o Bluetooth estiver conectado.
     @discardableResult
-    func salvarWifi(_ nova: ConfigWifi, senhas: [UUID: String], mqttSenha: String, servidor: String, usuario: String) -> Bool {
+    func salvarWifi(_ nova: ConfigWifi, senhas: [UUID: String], mqttSenha: String, servidor: String, usuario: String,
+                    endereco: String) -> Bool {
         var c = nova
         c.redes = Array(c.redes.map { RedeWifi(id: $0.id, ssid: $0.ssid.trimmingCharacters(in: .whitespaces)) }
                           .filter { !$0.ssid.isEmpty }.prefix(4))
@@ -89,6 +91,8 @@ extension Conversor {
         Chaveiro.grava("mqttSenha", mqttSenha)
         mqttURL = servidor.trimmingCharacters(in: .whitespaces)
         mqttUsuario = usuario.trimmingCharacters(in: .whitespaces)
+        let e = endereco.trimmingCharacters(in: .whitespaces)
+        enderecoAdaptador = e.isEmpty ? Conversor.enderecoAdaptadorPadrao : e
         c.versao = wifiCfg.versao % 65535 + 1
         wifiCfg = c
         if mudouAcesso { remoto.desconecta(); reconectarRemoto() }
@@ -183,7 +187,10 @@ struct WifiView: View {
     @State private var servidor = ""
     @State private var usuario = ""
     @State private var senhaMQTT = ""
-    @State private var servidorLocal = UserDefaults.standard.string(forKey: "mqttLocal") ?? ""
+    @State private var endereco = ""
+    @State private var chaveHex: String?
+    @State private var confirmarChaveNova = false
+    @State private var avisoChave: String?
     @State private var carregou = false
     @State private var aviso: String?
     @State private var mostrarRedes = false
@@ -204,7 +211,8 @@ struct WifiView: View {
             internet
             Section {
                 Button {
-                    let foi = conv.salvarWifi(cfg, senhas: senhas, mqttSenha: senhaMQTT, servidor: servidor, usuario: usuario)
+                    let foi = conv.salvarWifi(cfg, senhas: senhas, mqttSenha: senhaMQTT, servidor: servidor, usuario: usuario,
+                                              endereco: endereco)
                     cfg = conv.wifiCfg
                     aviso = foi ? "Mandado ao adaptador. Ele reinicia o Wi-Fi com a configuração nova."
                                 : "Salvo no iPhone. Vai para o adaptador na próxima conexão pelo Bluetooth."
@@ -233,6 +241,8 @@ struct WifiView: View {
             servidor = conv.mqttURL
             usuario = conv.mqttUsuario
             senhaMQTT = Chaveiro.le("mqttSenha") ?? ""
+            endereco = conv.enderecoAdaptador
+            chaveHex = Chaveiro.chaveAdaptadorHex
             nome = conv.nomeBLE
         }
     }
@@ -313,7 +323,7 @@ struct WifiView: View {
                         .foregroundStyle(.orange)
                 }
                 Linha(rotulo: "Adaptador na internet", valor: internetDoAdaptador(t))
-                if t.mqttConectado {
+                if t.mqttConectado && !t.envioHttp {
                     Linha(rotulo: "Servidor", valor: t.mqttViaLocal ? "o da rede de casa" : "o da internet")
                 }
                 if !t.mqttConectado, let d = t.tlsDiagnostico {
@@ -402,33 +412,68 @@ struct WifiView: View {
     }
 
     private var internet: some View {
-        Section {
-            Toggle("Usar pela internet longe do Bluetooth", isOn: $conv.usarInternet)
-            TextField("Servidor", text: $servidor)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .keyboardType(.URL)
-            TextField("Usuário", text: $usuario)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-            SecureField("Senha", text: $senhaMQTT)
-            TextField("Servidor na rede de casa (opcional)", text: $servidorLocal)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .keyboardType(.URL)
-                .onChange(of: servidorLocal) { _, v in UserDefaults.standard.set(v, forKey: "mqttLocal") }
-            if remotoComErro {
-                Button("Tentar conectar agora") { conv.reconectarRemoto() }
+        Group {
+            Section {
+                TextField("Endereço", text: $endereco, prompt: Text(Conversor.enderecoAdaptadorPadrao))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                Linha(rotulo: "Chave", valor: chaveHex.map { String($0.prefix(8)) + "…" } ?? "nenhuma ainda")
+                if let k = chaveHex {
+                    Button {
+                        UIPasteboard.general.string = k
+                        avisoChave = "Chave copiada. Cole no Cloudflare: Worker batt › Settings › Variables and Secrets › CHAVE."
+                    } label: {
+                        Label("Copiar a chave", systemImage: "doc.on.doc")
+                    }
+                }
+                Button {
+                    if chaveHex == nil { novaChave() } else { confirmarChaveNova = true }
+                } label: {
+                    Label(chaveHex == nil ? "Gerar a chave" : "Gerar outra chave", systemImage: "key")
+                }
+                if let a = avisoChave { Text(a).font(.caption).foregroundStyle(.secondary) }
+            } header: {
+                Text("Adaptador na internet")
+            } footer: {
+                Text("O adaptador manda o estado ao batt.frx9.com por http simples (não sobra memória para conexão "
+                     + "segura junto com o Bluetooth), assinado com esta chave. Os números ficam visíveis para quem "
+                     + "estiver na mesma rede, mas ninguém sem a chave publica dados falsos nem manda comandos: cada "
+                     + "comando sai daqui assinado e o ESP32 confere. Depois de gerar: \"Salvar e mandar ao "
+                     + "adaptador\" (perto, Bluetooth) e cole a mesma chave no Worker.")
             }
-        } header: {
-            Text("Acesso pela internet (MQTT)")
-        } footer: {
-            Text("Servidor na rede de casa: só o adaptador usa, sem conexão segura (sobra memória no ESP32). Ex.: "
-                 + "mqtt://IP-do-Home-Assistant:1883. Ele tenta esse primeiro; se falhar duas vezes, vai pelo da internet. "
-                 + "O mesmo usuário vale para o adaptador e para este iPhone (usuário do Home Assistant, como o do "
-                 + "ventilador). Com o app aberto e sem Bluetooth há 5 s, o app entra pela internet; perto, o "
-                 + "Bluetooth volta a mandar. Pela internet não dá para atualizar o ESP32 nem mudar o Wi-Fi.")
+            .confirmationDialog("Gerar outra chave?", isPresented: $confirmarChaveNova, titleVisibility: .visible) {
+                Button("Gerar outra", role: .destructive) { novaChave() }
+            } message: {
+                Text("A atual para de valer: depois mande ao adaptador e troque o segredo CHAVE no Worker.")
+            }
+            Section {
+                Toggle("Usar pela internet longe do Bluetooth", isOn: $conv.usarInternet)
+                TextField("Servidor", text: $servidor)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                TextField("Usuário", text: $usuario)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                SecureField("Senha", text: $senhaMQTT)
+                if remotoComErro {
+                    Button("Tentar conectar agora") { conv.reconectarRemoto() }
+                }
+            } header: {
+                Text("Este iPhone pela internet (MQTT)")
+            } footer: {
+                Text("Só o iPhone usa este acesso (conexão segura, usuário do Home Assistant, como o do ventilador): "
+                     + "lê o estado e deixa os comandos assinados na fila. Com o app aberto e sem Bluetooth há 5 s, "
+                     + "o app entra pela internet; perto, o Bluetooth volta a mandar. Pela internet não dá para "
+                     + "atualizar o ESP32 nem mudar o Wi-Fi.")
+            }
         }
+    }
+
+    private func novaChave() {
+        chaveHex = Chaveiro.geraChaveAdaptador()
+        avisoChave = "Chave nova gerada. Toque em \"Salvar e mandar ao adaptador\" e copie para o Worker."
     }
 
     /// Rede escolhida na lista: entra (ou troca a senha) e manda ao adaptador na hora.
@@ -446,7 +491,8 @@ struct WifiView: View {
             senhas[n.id] = senha
         }
         cfg.usarRedes = true
-        let foi = conv.salvarWifi(cfg, senhas: senhas, mqttSenha: senhaMQTT, servidor: servidor, usuario: usuario)
+        let foi = conv.salvarWifi(cfg, senhas: senhas, mqttSenha: senhaMQTT, servidor: servidor, usuario: usuario,
+                                  endereco: endereco)
         let novo = conv.wifiCfg
         var s: [UUID: String] = [:]
         for r in novo.redes { s[r.id] = cfg.redes.first(where: { $0.ssid == r.ssid }).flatMap { senhas[$0.id] } ?? "" }
@@ -477,7 +523,7 @@ struct WifiView: View {
     private func internetDoAdaptador(_ t: Telemetria) -> String {
         if t.wifiModo != 2 { return "não (sem rede de casa)" }
         if t.mqttConectado { return "conectado" }
-        if t.mqttSemSenha { return "falta a senha" }
+        if t.mqttSemSenha { return t.envioHttp ? "falta a chave" : "falta a senha" }
         if let e = t.mqttErroTexto { return t.mqttPausado ? "\(e) · tenta de novo em 5 min" : e }
         return "conectando…"
     }

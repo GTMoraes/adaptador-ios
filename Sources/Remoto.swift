@@ -1,9 +1,12 @@
 import Foundation
 import Security
+import CryptoKit
 
 // v9: o adaptador pela internet. MQTT 3.1.1 por WebSocket (wss://mqtt.frx9.com, o mesmo
 // Mosquitto do Home Assistant). Assina adaptador/tel (o mesmo pacote do Bluetooth) e
-// adaptador/status; manda comandos em adaptador/cmd (os mesmos bytes do Bluetooth).
+// adaptador/status. v9.1: o adaptador não fala MQTT (manda ao Worker de batt.frx9.com por http,
+// assinado); os comandos ficam retidos em adaptador/fila/<seq>, cada um assinado com a chave do
+// adaptador (HMAC-SHA256 sobre "C" + seq + comando), e o Worker repassa ao ESP32, que confere.
 // O ESP32 recusa pela internet: atualização (0x20) e a configuração do Wi-Fi (0x70–0x7F).
 
 @MainActor
@@ -21,7 +24,8 @@ final class Remoto {
 
     static let topicoTel = "adaptador/tel"
     static let topicoStatus = "adaptador/status"
-    static let topicoCmd = "adaptador/cmd"
+    static let topicoFila = "adaptador/fila/"
+    private var ultimoSeq: UInt64 = 0
 
     private var tarefa: URLSessionWebSocketTask?
     private var sessao: URLSession?
@@ -64,12 +68,23 @@ final class Remoto {
         estado = .desligado
     }
 
-    /// Comando (os mesmos bytes do Bluetooth), QoS 0.
-    func publica(_ d: Data) {
+    /// Comando (os mesmos bytes do Bluetooth), assinado e retido na fila (o adaptador pega em até ~5 s;
+    /// o Worker descarta depois de 2 min).
+    func publica(_ d: Data, chave: Data) {
         guard estado == .conectado else { return }
-        var corpo: [UInt8] = Remoto.str(Remoto.topicoCmd)
+        let agora = UInt64(Date().timeIntervalSince1970 * 1000)
+        ultimoSeq = max(agora, ultimoSeq + 1)
+        var seq = [UInt8](repeating: 0, count: 8)
+        for i in 0..<8 { seq[i] = UInt8((ultimoSeq >> (8 * UInt64(i))) & 0xFF) }
+        var assinar = Data([0x43])                              // "C"
+        assinar.append(contentsOf: seq)
+        assinar.append(d)
+        let mac = Data(HMAC<SHA256>.authenticationCode(for: assinar, using: SymmetricKey(data: chave)))
+        var corpo: [UInt8] = Remoto.str(Remoto.topicoFila + String(ultimoSeq))
+        corpo += seq
         corpo += [UInt8](d)
-        envia(Remoto.pacote(0x30, corpo))
+        corpo += [UInt8](mac)
+        envia(Remoto.pacote(0x31, corpo))                       // QoS 0, retida
     }
 
     // MARK: por dentro
@@ -212,6 +227,33 @@ final class Remoto {
 
 /// Senhas no Keychain do iPhone (nunca no UserDefaults nem no repositório).
 enum Chaveiro {
+    /// v9.1: chave do adaptador (32 bytes, em 64 caracteres hexadecimais). Vai ao ESP32 pelo Bluetooth e
+    /// você cola no Worker (segredo CHAVE).
+    static var chaveAdaptadorHex: String? {
+        guard let h = le("chaveAdaptador"), h.count == 64, h.allSatisfy(\.isHexDigit) else { return nil }
+        return h.lowercased()
+    }
+    static var chaveAdaptador: Data? {
+        guard let h = chaveAdaptadorHex else { return nil }
+        var d = Data()
+        var i = h.startIndex
+        while i < h.endIndex {
+            let j = h.index(i, offsetBy: 2)
+            d.append(UInt8(h[i..<j], radix: 16) ?? 0)
+            i = j
+        }
+        return d
+    }
+    static func geraChaveAdaptador() -> String {
+        var b = [UInt8](repeating: 0, count: 32)
+        if SecRandomCopyBytes(kSecRandomDefault, b.count, &b) != errSecSuccess {
+            b = (0..<32).map { _ in UInt8.random(in: 0...255) }
+        }
+        let h = b.map { String(format: "%02x", $0) }.joined()
+        grava("chaveAdaptador", h)
+        return h
+    }
+
     private static let servico = "frx9.adaptador"
 
     static func le(_ conta: String) -> String? {

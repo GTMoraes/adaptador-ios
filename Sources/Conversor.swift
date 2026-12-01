@@ -129,6 +129,9 @@ final class Conversor: NSObject, ObservableObject {
     @Published private(set) var remotoEstado: Remoto.Estado = .desligado
     /// v9: último {"estado": ...} do adaptador no MQTT ("ativo", "dormindo", "offline").
     @Published private(set) var statusRemoto: String?
+    /// v9.1: quando chegou o último sinal de vida do adaptador pela internet (ele manda a cada 2–5 s).
+    private var remotoVistoEm: Date?
+    private var vigiaRemoto: Task<Void, Never>?
     @Published var usarInternet: Bool = UserDefaults.standard.object(forKey: "usarInternet") as? Bool ?? true {
         didSet { UserDefaults.standard.set(usarInternet, forKey: "usarInternet"); avaliaRemoto() }
     }
@@ -137,6 +140,11 @@ final class Conversor: NSObject, ObservableObject {
     }
     @Published var mqttUsuario: String = UserDefaults.standard.string(forKey: "mqttUsuario") ?? "adaptador" {
         didSet { UserDefaults.standard.set(mqttUsuario, forKey: "mqttUsuario") }
+    }
+    /// v9.1: para onde o adaptador manda (o Worker; http simples, assinado com a chave).
+    static let enderecoAdaptadorPadrao = "http://batt.frx9.com/e"
+    @Published var enderecoAdaptador: String = UserDefaults.standard.string(forKey: "enderecoAdaptador") ?? Conversor.enderecoAdaptadorPadrao {
+        didSet { UserDefaults.standard.set(enderecoAdaptador, forKey: "enderecoAdaptador") }
     }
     /// v9: redes, rede própria e versão da configuração do Wi-Fi do adaptador (senhas no Keychain).
     @Published var wifiCfg: ConfigWifi = ConfigWifi.salva() {
@@ -306,7 +314,14 @@ final class Conversor: NSObject, ObservableObject {
     @discardableResult
     private func escreve(_ d: Data) -> Bool {
         if escreveBLE(d) { return true }
-        if remoto.estado == .conectado { remoto.publica(d); return true }
+        if remoto.estado == .conectado {
+            guard let k = Chaveiro.chaveAdaptador else {
+                erro = "Falta a chave do adaptador (Ajustes › Nome, Wi-Fi e internet)."
+                return false
+            }
+            remoto.publica(d, chave: k)
+            return true
+        }
         return false
     }
 
@@ -417,7 +432,13 @@ final class Conversor: NSObject, ObservableObject {
                     erro = "A conexão caiu no meio do envio do texto."
                     return
                 }
-                remoto.publica(filaTexto.removeFirst())
+                guard let k = Chaveiro.chaveAdaptador else {
+                    filaTexto = []
+                    progressoTexto = nil
+                    erro = "Falta a chave do adaptador (Ajustes › Nome, Wi-Fi e internet)."
+                    return
+                }
+                remoto.publica(filaTexto.removeFirst(), chave: k)
                 progressoTexto = Double(totalTexto - filaTexto.count) / Double(max(1, totalTexto))
                 try? await Task.sleep(for: .milliseconds(80))
             }
@@ -905,7 +926,21 @@ final class Conversor: NSObject, ObservableObject {
 
     private func remotoMudou(_ e: Remoto.Estado) {
         remotoEstado = e
-        if e != .conectado { statusRemoto = nil }
+        vigiaRemoto?.cancel()
+        vigiaRemoto = nil
+        if e != .conectado { statusRemoto = nil; remotoVistoEm = nil }
+        if e == .conectado {
+            // v9.1: sem o "último desejo" do MQTT, a queda do adaptador aparece pelo silêncio (30 s sem nada)
+            vigiaRemoto = Task { @MainActor [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(5))
+                    guard let self, !Task.isCancelled else { return }
+                    if self.statusRemoto == "ativo", let v = self.remotoVistoEm, Date().timeIntervalSince(v) > 30 {
+                        self.statusRemoto = "offline"
+                    }
+                }
+            }
+        }
         if e == .conectado { cancelaAvisoDeConexao() }
         atualizaConexao()
     }
@@ -913,6 +948,8 @@ final class Conversor: NSObject, ObservableObject {
     private func recebeuRemoto(_ d: Data, aoVivo: Bool) {
         guard !bleConectado else { return }
         if aoVivo {
+            remotoVistoEm = Date()
+            if statusRemoto == "offline" { statusRemoto = "ativo" }
             recebeu(d)
         } else if let t = Telemetria.parse(d) {
             // retido: o último estado guardado no broker (pode ser antigo). Só mostra; não entra
@@ -924,7 +961,13 @@ final class Conversor: NSObject, ObservableObject {
 
     private func recebeuStatusRemoto(_ j: [String: Any], aoVivo: Bool) {
         guard !bleConectado else { return }
-        let e = j["estado"] as? String
+        var e = j["estado"] as? String
+        let h = (j["hora"] as? NSNumber)?.doubleValue ?? 0
+        if e == "ativo" {
+            // o Worker grava a hora de cada envio; parado há mais de 30 s = o adaptador saiu da internet
+            if h > 1_600_000_000, Date().timeIntervalSince1970 - h > 30 { e = "offline" }
+            else { remotoVistoEm = Date() }
+        }
         statusRemoto = e
         if e == "dormindo" {
             dormindo = true
