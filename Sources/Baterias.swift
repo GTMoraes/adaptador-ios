@@ -6,6 +6,13 @@ import Foundation
 // encaixada pela resistência (medida nos degraus de corrente) e, depois de uns 15% de uso, pela
 // capacidade estimada (tensão em repouso × carga que passou).
 
+/// Uma descarga completa (cheia até o corte) que entrou na capacidade aprendida.
+struct MedidaCapacidade: Codable, Equatable {
+    var id: String
+    var wh: Double
+    var data: Date
+}
+
 struct PerfilBateria: Codable, Identifiable, Equatable {
     var id: Int
     var nome: String
@@ -14,6 +21,8 @@ struct PerfilBateria: Codable, Identifiable, Equatable {
     var medidaWh: Double? = nil
     /// Resistência interna aprendida (mΩ), para reconhecer a bateria.
     var rMohm: Int? = nil
+    /// Descargas completas que formam a média (as últimas 5); medidaWh = a média delas.
+    var aprendidas: [MedidaCapacidade]? = nil
 
     var capacidadeWh: Double { medidaWh ?? nominalAh * Conversor.tensaoNominal }
 
@@ -136,6 +145,13 @@ struct BateriasView: View {
                     Label("Adicionar bateria", systemImage: "plus")
                 }
                 .disabled(conv.perfis.count >= 8)
+                Toggle(isOn: $conv.aprenderCapacidade) {
+                    VStack(alignment: .leading) {
+                        Text("Aprender a capacidade sozinha")
+                        Text("Cada descarga da bateria cheia até o conversor cortar entra na média das últimas 5")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
             } header: {
                 Text("Baterias")
             } footer: {
@@ -163,7 +179,10 @@ struct BateriasView: View {
 
     private func detalhe(_ p: PerfilBateria) -> String {
         var s = "\(Fmt.n(p.nominalAh, 1)) Ah"
-        if let m = p.medidaWh { s += " · medida \(Fmt.wh(m))" } else { s += " · \(Fmt.wh(p.capacidadeWh)) nominais" }
+        if let m = p.medidaWh {
+            s += " · medida \(Fmt.wh(m))"
+            if let n = p.aprendidas?.count, n > 1 { s += " (média de \(n))" }
+        } else { s += " · \(Fmt.wh(p.capacidadeWh)) nominais" }
         if let r = p.rMohm { s += " · \(r) mΩ" }
         return s
     }

@@ -113,6 +113,8 @@ struct ResultadoCapacidade: Codable, Identifiable, Equatable {
     var motivo: String
     /// Medido pela carga (da bateria vazia até completar). nil nos resultados antigos (descarga).
     var pelaCarga: Bool? = nil
+    /// Bateria (id do perfil) em uso. nil nos resultados antigos.
+    var perfil: Int? = nil
 
     /// Capacidade medida em relação à nominal (pelos mAh).
     var percentualNominal: Double { nominalAh > 0 ? mah / (nominalAh * 1000) * 100 : 0 }
@@ -285,7 +287,7 @@ final class Conversor: NSObject, ObservableObject {
     override init() {
         super.init()
         carregaPersistido()
-        Historico.shared.aoAtualizar = { [weak self] in self?.avaliaTeste() }
+        Historico.shared.aoAtualizar = { [weak self] in self?.avaliaTeste(); self?.aprendeCapacidadePeloHistorico() }
         motor.prefs = prefsAlertas
         UNUserNotificationCenter.current().delegate = Notificador.shared
         central = CBCentralManager(delegate: self, queue: .main)
@@ -575,14 +577,22 @@ final class Conversor: NSObject, ObservableObject {
         let r = ResultadoCapacidade(
             data: t.inicio, nome: t.nome, nominalAh: t.nominalAh, wh: t.whMedido, mah: t.mahMedido,
             duracao: t.duracao, potenciaMedia: t.potenciaMedia, socInicial: t.socInicial,
-            cheiaNoInicio: t.completo, vFinal: t.ultimoV, motivo: motivo, pelaCarga: t.pelaCarga)
+            cheiaNoInicio: t.completo, vFinal: t.ultimoV, motivo: motivo, pelaCarga: t.pelaCarga,
+            perfil: perfilEmUso?.id)
+        // já guardado do histórico (a mesma descarga): o teste fica no lugar dele
+        var trocou = false
+        if let velho = resultadoDaMesma(inicio: r.data, fim: r.data.addingTimeInterval(r.duracao), pelaCarga: t.pelaCarga) {
+            resultados.removeAll { $0.id == velho.id }
+            trocou = true
+        }
         resultados.insert(r, at: 0)
         teste = nil
         salvaTeste()
         salvaResultados()
         atualizaTelaAcesa()
         avisar("Teste de capacidade terminou",
-               "\(t.nome): \(Fmt.wh(r.wh)) · \(Fmt.mah(r.mah)). \(motivo).")
+               "\(t.nome): \(Fmt.wh(r.wh)) · \(Fmt.mah(r.mah)). \(motivo)."
+               + (trocou ? " Trocou o resultado da mesma descarga guardado do histórico." : ""))
     }
 
     func cancelarTeste() {
@@ -675,7 +685,22 @@ final class Conversor: NSObject, ObservableObject {
     }
 
     /// Uma descarga do histórico vira resultado de teste (para quando não deu para tocar em Começar).
-    func guardarComoTeste(_ s: Sessao) {
+    /// Um resultado já guardado da mesma descarga (ou carga): os intervalos se cruzam.
+    func resultadoDaMesma(inicio: Date, fim: Date, pelaCarga: Bool) -> ResultadoCapacidade? {
+        let f = max(fim, inicio.addingTimeInterval(60))
+        return resultados.first { r in
+            (r.pelaCarga ?? false) == pelaCarga && r.data < f && inicio < r.data.addingTimeInterval(max(60, r.duracao))
+        }
+    }
+
+    func resultadoDaMesma(_ s: Sessao) -> ResultadoCapacidade? {
+        guard let i = s.inicio else { return nil }
+        return resultadoDaMesma(inicio: i, fim: s.fim ?? i.addingTimeInterval(TimeInterval(s.segundos)), pelaCarga: s.carga)
+    }
+
+    /// `trocar`: tira antes o resultado da mesma descarga (o app perguntou).
+    func guardarComoTeste(_ s: Sessao, trocar: Bool = false) {
+        if trocar, let velho = resultadoDaMesma(s) { resultados.removeAll { $0.id == velho.id } }
         let nominal = UserDefaults.standard.object(forKey: "ultimoNominal") as? Double ?? 4.0
         let ativos = s.registros.filter { s.carga ? $0.eBatEntra > $0.eBatSai : $0.eBatSai > $0.eBatEntra }
         let segundos = ativos.reduce(0.0) { $0 + Double($1.dur) }
@@ -691,7 +716,7 @@ final class Conversor: NSObject, ObservableObject {
             vFinal: vFinal,
             motivo: s.carga ? (encheu ? "Guardado do histórico · carga completa" : "Guardado do histórico · carga sem completar")
                             : "Guardado do histórico",
-            pelaCarga: s.carga)
+            pelaCarga: s.carga, perfil: s.perfil != 0 ? Int(s.perfil) : perfilEmUso?.id)
         resultados.insert(r, at: 0)
         resultados.sort { $0.data > $1.data }
         salvaResultados()
@@ -705,7 +730,60 @@ final class Conversor: NSObject, ObservableObject {
     func usarComoCapacidade(_ r: ResultadoCapacidade, perfil id: Int) {
         guard let i = perfis.firstIndex(where: { $0.id == id }) else { return }
         // pela carga, os Wh incluem as perdas de carregar: usa os mAh na tensão nominal
-        perfis[i].medidaWh = r.pelaCarga == true ? r.mah / 1000 * Self.tensaoNominal : r.wh
+        let wh = r.pelaCarga == true ? r.mah / 1000 * Self.tensaoNominal : r.wh
+        perfis[i].medidaWh = wh
+        // a média aprendida recomeça deste valor (as próximas descargas completas entram junto)
+        perfis[i].aprendidas = [MedidaCapacidade(id: "r" + r.id.uuidString, wh: wh, data: r.data)]
+    }
+
+    // MARK: Capacidade aprendida (cada descarga completa: da bateria cheia até o conversor cortar)
+
+    @Published var aprenderCapacidade: Bool = UserDefaults.standard.object(forKey: "aprenderCapacidade") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(aprenderCapacidade, forKey: "aprenderCapacidade")
+            if aprenderCapacidade { aprendeCapacidadePeloHistorico() }
+        }
+    }
+    static let maxAprendidas = 5
+
+    /// Procura no histórico do ESP32 descargas completas (começou cheia, terminou com o conversor cortando)
+    /// e põe a energia que saiu na média da bateria (as últimas 5). Cada descarga entra uma vez só.
+    func aprendeCapacidadePeloHistorico() {
+        guard aprenderCapacidade else { return }
+        let chave = "sessoesAprendidas"
+        var vistas = Set(UserDefaults.standard.stringArray(forKey: chave) ?? [])
+        var mudou = false
+        for s in Historico.shared.sessoes where !s.carga && s.perfil != 0 {
+            let id = "h\(s.seg)-\(s.id)"
+            guard !vistas.contains(id) else { continue }
+            guard let fim = s.fim, Date().timeIntervalSince(fim) > 180 else { continue }   // ainda pode continuar
+            vistas.insert(id)
+            mudou = true
+            let desc = s.registros.filter { $0.eBatSai > $0.eBatEntra && $0.vbat10mV > 0 }
+            guard let pri = desc.first, let ult = desc.last else { continue }
+            let cheia = (s.socInicio ?? 0) >= 97 || Double(pri.vbat10mV) / 100 >= 20.3
+            let cortou = Double(ult.vbat10mV) / 100 < Self.vVazia + 0.3
+            guard cheia, cortou else { continue }
+            registraMedida(perfil: Int(s.perfil), id: id, wh: s.whBatSaiu, data: s.inicio ?? fim)
+        }
+        if mudou { UserDefaults.standard.set(Array(vistas), forKey: chave) }
+    }
+
+    private func registraMedida(perfil id: Int, id idMedida: String, wh: Double, data: Date) {
+        guard let i = perfis.firstIndex(where: { $0.id == id }) else { return }
+        var p = perfis[i]
+        let nominal = p.nominalAh * Self.tensaoNominal
+        guard wh > nominal * 0.4, wh < nominal * 1.3 else { return }     // fora disso, não foi uma descarga inteira
+        var l = p.aprendidas ?? []
+        guard !l.contains(where: { $0.id == idMedida }) else { return }
+        // a primeira vez: a medida que já estava (um teste) entra na média, até ser empurrada pelas novas
+        if l.isEmpty, let m = p.medidaWh { l.append(MedidaCapacidade(id: "anterior", wh: m, data: .distantPast)) }
+        l.append(MedidaCapacidade(id: idMedida, wh: wh, data: data))
+        l.sort { $0.data < $1.data }
+        l = Array(l.suffix(Self.maxAprendidas))
+        p.aprendidas = l
+        p.medidaWh = l.map(\.wh).reduce(0, +) / Double(l.count)
+        perfis[i] = p
     }
 
     private func processaTeste(_ t: Telemetria) {

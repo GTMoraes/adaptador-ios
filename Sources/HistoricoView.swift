@@ -284,6 +284,7 @@ struct SessaoView: View {
     @ObservedObject private var hist = Historico.shared
     @State private var novaData = Date()
     @State private var guardado = false
+    @State private var repetido: ResultadoCapacidade?
 
     var body: some View {
         List {
@@ -319,13 +320,33 @@ struct SessaoView: View {
             if sessao.whBatSaiu + sessao.whBatEntrou > 0.5 {
                 Section {
                     Button {
-                        conv.guardarComoTeste(sessao)
-                        guardado = true
+                        if let e = conv.resultadoDaMesma(sessao) {
+                            repetido = e
+                        } else {
+                            conv.guardarComoTeste(sessao)
+                            guardado = true
+                        }
                     } label: {
                         Label(guardado ? "Guardado na aba Capacidade" : "Guardar como teste de capacidade",
                               systemImage: guardado ? "checkmark.circle" : "battery.100percent")
                     }
                     .disabled(guardado)
+                    .confirmationDialog("Esta descarga já tem um resultado", isPresented: Binding(
+                        get: { repetido != nil }, set: { if !$0 { repetido = nil } }), titleVisibility: .visible) {
+                        Button("Trocar pelo do histórico") {
+                            conv.guardarComoTeste(sessao, trocar: true)
+                            guardado = true
+                        }
+                        Button("Guardar os dois") {
+                            conv.guardarComoTeste(sessao)
+                            guardado = true
+                        }
+                    } message: {
+                        if let e = repetido {
+                            Text("Na aba Capacidade já há \(Fmt.wh(e.wh)) · \(Fmt.mah(e.mah)) de "
+                                 + e.data.formatted(date: .abbreviated, time: .shortened) + " (" + e.motivo + ").")
+                        }
+                    }
                 } footer: {
                     Text(sessao.carga
                          ? "Para uma carga que começou com a bateria vazia e foi até completar (vale pelos mAh)."

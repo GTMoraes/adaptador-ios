@@ -158,9 +158,37 @@ struct PainelView: View {
         }
     }
 
+    /// Pontos da janela: os pacotes ao vivo (desde que o app abriu) e, antes deles, os registros de 1 minuto
+    /// do histórico do ESP32 (média de cada minuto). Sem registro (parado ou dormindo), a potência é zero.
+    private func pontos(desde corte: Date) -> [Amostra] {
+        let vivos = conv.historico.filter { $0.t >= corte }
+        let limite = (vivos.first?.t ?? Date()).addingTimeInterval(-5)
+        let h = Historico.shared
+        var antes: [Amostra] = []
+        var fimAnterior: Date?
+        for r in h.registros.suffix(400) {
+            guard let fim = h.data(seg: r.seg, s: r.t), fim >= corte, fim <= limite,
+                  let ini = h.data(seg: r.seg, s: r.inicioT) else { continue }
+            let dur = max(1, Double(r.dur))
+            let pb = Double(max(r.eBatSai, r.eBatEntra)) * 3.6 / dur
+            let pc = Double(max(r.eCSai, r.eCEntra)) * 3.6 / dur
+            let soc = r.soc == 255 ? (antes.last?.soc ?? vivos.first?.soc ?? 0) : Double(r.soc)
+            let v = Double(r.vbat10mV) / 100
+            if let f = fimAnterior, ini.timeIntervalSince(f) > 90 {       // buraco: parado
+                antes.append(Amostra(t: f.addingTimeInterval(1), pBat: 0, pUsbc: 0, soc: soc, vbat: v))
+                antes.append(Amostra(t: ini.addingTimeInterval(-1), pBat: 0, pUsbc: 0, soc: soc, vbat: v))
+            }
+            antes.append(Amostra(t: max(ini, corte), pBat: pb, pUsbc: pc, soc: soc, vbat: v))
+            antes.append(Amostra(t: fim, pBat: pb, pUsbc: pc, soc: soc, vbat: v))
+            fimAnterior = fim
+        }
+        return antes.sorted { $0.t < $1.t } + vivos
+    }
+
     private var cartaoGrafico: some View {
-        let corte = Date().addingTimeInterval(-Double(janelaMin) * 60)
-        let pts = conv.historico.filter { $0.t >= corte }
+        let agora = Date()
+        let corte = agora.addingTimeInterval(-Double(janelaMin) * 60)
+        let pts = pontos(desde: corte)
         return Cartao(titulo: "Histórico", icone: "chart.xyaxis.line") {
             Picker("Gráfico", selection: $grafico) {
                 Text("Potência").tag(0)
@@ -180,6 +208,7 @@ struct PainelView: View {
                     }
                 }
                 .chartForegroundStyleScale(["Bateria": Color.orange, "USB-C": Color.cyan])
+                .chartXScale(domain: corte...agora)
                 .chartYAxisLabel("W")
                 .frame(height: 180)
             } else {
@@ -190,6 +219,7 @@ struct PainelView: View {
                     }
                 }
                 .chartYScale(domain: 0...100)
+                .chartXScale(domain: corte...agora)
                 .chartYAxisLabel("%")
                 .frame(height: 180)
             }
