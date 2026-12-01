@@ -450,32 +450,16 @@ struct Amostra: Identifiable {
     let vbat: Double
 }
 
-/// v9.5: o que os gráficos mostram. Juntas: a bateria toda e as portas (o gasto geral). Uma porta: o que
-/// passa por ela e a parte da bateria que vai para ela (o consumo daquele aparelho). A parte da USB-A na
-/// bateria é estimada (÷ 0,88); a da USB-C é o resto.
-/// Regra dos gráficos: acima do zero é o que entra (verde), abaixo é o que sai (laranja); a bateria é a
-/// líquida (azul): acima do zero ganhando energia, abaixo perdendo. Assim, carregar pela USB-C com a
-/// USB-A ligada não mistura nada.
+/// v9.5: o que os gráficos mostram: as duas portas ou uma só. Nos gráficos de potência, a USB-C é verde (acima
+/// do zero entrando, abaixo saindo), a USB-A laranja (só sai) e a carga da bateria (%) azul, na escala da
+/// esquerda. No gráfico por hora do dia, Juntas é a bateria (o que entrou e saiu dela).
 enum VistaPortas: Int, CaseIterable, Identifiable {
     case juntas, usbC, usbA
     var id: Int { rawValue }
     var nome: String { ["Juntas", "USB-C", "USB-A"][rawValue] }
-    /// Na USB-A a parte da bateria é só a saída ÷ 0,88: a linha não acrescenta nada.
-    var mostraBateria: Bool { self != .usbA }
-    var pela: String { ["pelas portas", "pela USB-C", "pela USB-A"][rawValue] }
-    static let corEntra = Color.green
-    static let corSai = Color.orange
-    static let corBat = Color.blue
-    /// pBat e pC com sinal (+ entrando, − saindo); pA sem sinal (a USB-A só sai).
-    /// Devolve a bateria (com sinal), o que entra (≥ 0) e o que sai (≤ 0), em W.
-    func valores(pBat: Double, pC: Double, pA: Double) -> (bat: Double, entra: Double, sai: Double) {
-        let batA = pA / Telemetria.eficUsbA
-        switch self {
-        case .juntas: return (pBat, max(0, pC), min(0, pC) - pA)
-        case .usbC:   return (pBat + batA, max(0, pC), min(0, pC))
-        case .usbA:   return (-batA, 0, -pA)
-        }
-    }
+    static let corC = Color.green
+    static let corA = Color.orange
+    static let corCarga = Color.blue
 }
 
 // MARK: - Formatação (vírgula decimal)

@@ -335,9 +335,8 @@ struct SessaoView: View {
                                                 : pts, em: faixa)
         // v9.5: as portas juntas ou uma só (só com a USB-A separada nos registros); na v9.4, somadas
         let v: VistaPortas = sessao.usbASeparada ? vista : .juntas
-        let ps: [PontoSinal<Double>] = visiveis.map { p in
-            let x = v.valores(pBat: p.bat, pC: p.c, pA: p.a)
-            return PontoSinal(id: p.id, x: p.minuto, bat: x.bat, entra: x.entra, sai: x.sai)
+        let ps: [PontoPortas<Double>] = visiveis.map {
+            PontoPortas(id: $0.id, x: $0.minuto, c: $0.c, a: $0.a, soc: $0.soc)
         }
         return List {
             Section {
@@ -348,9 +347,8 @@ struct SessaoView: View {
                     .pickerStyle(.segmented)
                 }
                 // o mesmo gráfico do Painel
-                GraficoSinal(pontos: ps, dominioX: faixa, rotuloX: "Minuto", rotuloEixoX: "minutos",
-                             bateria: v.mostraBateria)
-                .frame(height: 180)
+                GraficoPortas(pontos: ps, dominioX: faixa, rotuloX: "Minuto", rotuloEixoX: "minutos", vista: v)
+                .frame(height: 200)
                 .background(GeometryReader { geo in
                     Color.clear
                         .onAppear { largura = max(100, geo.size.width) }
@@ -381,7 +379,7 @@ struct SessaoView: View {
             } header: {
                 Text("Potência (média de cada registro)")
             } footer: {
-                Text(GraficoSinal.legenda(ps, bateria: v.mostraBateria, porta: v.pela))
+                Text(GraficoPortas.legenda(ps, vista: v))
             }
             Section("Resumo") {
                 Linha(rotulo: "Início", valor: sessao.inicio.map { $0.formatted(date: .abbreviated, time: .shortened) }
@@ -490,6 +488,7 @@ struct SessaoView: View {
         var bat = 0.0           // W na bateria, líquida, com sinal (+ entrando, − saindo)
         var c = 0.0             // W na USB-C, com sinal
         var a = 0.0             // W na USB-A (v9.5)
+        var soc: Double? = nil  // carga (%)
     }
 
     /// Um ponto no meio de cada registro (a média dele). Pausa no meio da sessão (o ESP32 não grava
@@ -508,7 +507,8 @@ struct SessaoView: View {
             let dur = max(1, Double(r.dur))
             saida.append(Ponto(minuto: (m(r.inicioT) + m(r.t)) / 2,
                                bat: (Double(r.eBatEntra) - Double(r.eBatSai)) * 3.6 / dur,
-                               c: (Double(r.eCEntra) - Double(r.eCSai)) * 3.6 / dur, a: Double(r.eASai) * 3.6 / dur))
+                               c: (Double(r.eCEntra) - Double(r.eCSai)) * 3.6 / dur, a: Double(r.eASai) * 3.6 / dur,
+                               soc: r.soc == 255 ? nil : Double(r.soc)))
             anterior = r
         }
         for i in saida.indices { saida[i].id = i }
@@ -522,15 +522,19 @@ struct SessaoView: View {
         guard pts.count > maximo else { return pts }
         let fatia = max(1e-9, (f.upperBound - f.lowerBound) / Double(maximo))
         var saida: [Ponto] = []
-        var chave = Int.min, n = 0.0, b = 0.0, c = 0.0, a = 0.0, mSoma = 0.0
+        var chave = Int.min, n = 0.0, b = 0.0, c = 0.0, a = 0.0, mSoma = 0.0, sS = 0.0, nS = 0.0
         func fecha() {
-            if n > 0 { saida.append(Ponto(id: saida.count, minuto: mSoma / n, bat: b / n, c: c / n, a: a / n)) }
-            n = 0; b = 0; c = 0; a = 0; mSoma = 0
+            if n > 0 {
+                saida.append(Ponto(id: saida.count, minuto: mSoma / n, bat: b / n, c: c / n, a: a / n,
+                                   soc: nS > 0 ? sS / nS : nil))
+            }
+            n = 0; b = 0; c = 0; a = 0; mSoma = 0; sS = 0; nS = 0
         }
         for p in pts {
             let k = Int(floor((p.minuto - f.lowerBound) / fatia))
             if k != chave { fecha(); chave = k }
             n += 1; b += p.bat; c += p.c; a += p.a; mSoma += p.minuto
+            if let x = p.soc { sS += x; nS += 1 }
         }
         fecha()
         return saida
