@@ -17,7 +17,8 @@ struct Registro: Hashable {
     let flags: UInt8
     let vbat10mV: UInt16
     /// ESP32 v9: bateria em uso (id do perfil, 4 bits mais altos da tensão; 0 = não registrada).
-    let perfil: UInt8
+    /// O app troca pela escolhida à mão na sessão, se houver.
+    var perfil: UInt8
     let pMaxDW: UInt16     // 0,1 W
     let pCMaxDW: UInt16
 
@@ -147,12 +148,15 @@ final class Historico: ObservableObject {
 
     private var brutos: [UInt32: Data] = [:]
     private var ancoras: [Ancora] = []
+    /// Bateria escolhida à mão por registro (seq → id do perfil, 4 bits), vale sobre a que o ESP32 gravou.
+    private var perfilManual: [UInt32: UInt8] = [:]
     private var enviar: ((Data) -> Void)?
     private var pedidoEm = Date.distantPast
     private var tentativasDeBuraco = 0
 
     private let arqRegistros: URL
     private let arqAncoras: URL
+    private let arqBaterias: URL
 
     init() {
         let base = (try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
@@ -160,6 +164,11 @@ final class Historico: ObservableObject {
             ?? FileManager.default.temporaryDirectory
         arqRegistros = base.appendingPathComponent("historico.bin")
         arqAncoras = base.appendingPathComponent("historico-ancoras.json")
+        arqBaterias = base.appendingPathComponent("historico-baterias.json")
+        if let d = try? Data(contentsOf: arqBaterias),
+           let m = try? JSONDecoder().decode([String: UInt8].self, from: d) {
+            for (k, v) in m { if let s = UInt32(k) { perfilManual[s] = v } }
+        }
         carregar()
         reconstruir()
     }
@@ -360,7 +369,11 @@ final class Historico: ObservableObject {
     // MARK: Resumos
 
     private func reconstruir() {
-        let regs = brutos.keys.sorted().compactMap { Registro.parse([UInt8](brutos[$0]!), at: 0) }
+        let regs = brutos.keys.sorted().compactMap { k -> Registro? in
+            guard var r = Registro.parse([UInt8](brutos[k]!), at: 0) else { return nil }
+            if let m = perfilManual[r.seq] { r.perfil = m }
+            return r
+        }
         registros = regs
         // sessões
         var lista: [Sessao] = []
@@ -482,6 +495,21 @@ final class Historico: ObservableObject {
         for k in brutos.keys.sorted() { d.append(brutos[k]!) }
         try? d.write(to: arqRegistros, options: .atomic)
     }
+
+    // MARK: Bateria escolhida à mão
+
+    /// Troca a bateria de uma sessão (nil = volta à que o ESP32 gravou).
+    func defineBateria(_ s: Sessao, perfil: UInt8?) {
+        for r in s.registros {
+            if let p = perfil { perfilManual[r.seq] = p } else { perfilManual.removeValue(forKey: r.seq) }
+        }
+        let m = Dictionary(uniqueKeysWithValues: perfilManual.map { (String($0.key), $0.value) })
+        if let d = try? JSONEncoder().encode(m) { try? d.write(to: arqBaterias, options: .atomic) }
+        reconstruir()
+        aoAtualizar?()
+    }
+
+    func temBateriaManual(_ s: Sessao) -> Bool { s.registros.contains { perfilManual[$0.seq] != nil } }
 
     private func salvarAncoras() {
         if let d = try? JSONEncoder().encode(ancoras) { try? d.write(to: arqAncoras, options: .atomic) }

@@ -4,7 +4,9 @@ import Charts
 struct PainelView: View {
     @EnvironmentObject var conv: Conversor
     @EnvironmentObject var ativ: AtividadeAoVivo
-    @State private var janelaMin = 5
+    @State private var janelaMin = 5          // 0 = esta sessão
+    @State private var posX = Date().addingTimeInterval(-300)
+    @State private var fimVisto = Date()
     @State private var grafico = 0      // 0 potência, 1 carga (%)
 
     var body: some View {
@@ -158,77 +160,141 @@ struct PainelView: View {
         }
     }
 
-    /// Pontos da janela: os pacotes ao vivo (desde que o app abriu) e, antes deles, os registros de 1 minuto
-    /// do histórico do ESP32 (média de cada minuto). Sem registro (parado ou dormindo), a potência é zero.
+    /// Pontos do gráfico (últimas 24 h): os pacotes ao vivo e, onde eles faltam (antes de o app abrir, ou com o
+    /// app suspenso), os registros de 1 minuto do histórico do ESP32. Sem registro (parado ou dormindo), zero.
     private func pontos(desde corte: Date) -> [Amostra] {
         let vivos = conv.historico.filter { $0.t >= corte }
-        let limite = (vivos.first?.t ?? Date()).addingTimeInterval(-5)
-        let h = Historico.shared
-        var antes: [Amostra] = []
-        var fimAnterior: Date?
-        for r in h.registros.suffix(400) {
-            guard let fim = h.data(seg: r.seg, s: r.t), fim >= corte, fim <= limite,
-                  let ini = h.data(seg: r.seg, s: r.inicioT) else { continue }
-            let dur = max(1, Double(r.dur))
-            let pb = Double(max(r.eBatSai, r.eBatEntra)) * 3.6 / dur
-            let pc = Double(max(r.eCSai, r.eCEntra)) * 3.6 / dur
-            let soc = r.soc == 255 ? (antes.last?.soc ?? vivos.first?.soc ?? 0) : Double(r.soc)
-            let v = Double(r.vbat10mV) / 100
-            if let f = fimAnterior, ini.timeIntervalSince(f) > 90 {       // buraco: parado
-                antes.append(Amostra(t: f.addingTimeInterval(1), pBat: 0, pUsbc: 0, soc: soc, vbat: v))
-                antes.append(Amostra(t: ini.addingTimeInterval(-1), pBat: 0, pUsbc: 0, soc: soc, vbat: v))
-            }
-            antes.append(Amostra(t: max(ini, corte), pBat: pb, pUsbc: pc, soc: soc, vbat: v))
-            antes.append(Amostra(t: fim, pBat: pb, pUsbc: pc, soc: soc, vbat: v))
-            fimAnterior = fim
+        var buracos: [(Date, Date)] = [(corte, vivos.first?.t ?? Date())]
+        for i in vivos.indices.dropFirst() where vivos[i].t.timeIntervalSince(vivos[i - 1].t) > 30 {
+            buracos.append((vivos[i - 1].t, vivos[i].t))
         }
-        return antes.sorted { $0.t < $1.t } + vivos
+        // registros do ESP32 na janela, com a hora (do mais novo para trás)
+        let h = Historico.shared
+        var regs: [(ini: Date, fim: Date, r: Registro)] = []
+        for r in h.registros.reversed() {
+            guard let fim = h.data(seg: r.seg, s: r.t) else { continue }
+            if fim < corte { break }
+            guard !r.fantasma, let ini = h.data(seg: r.seg, s: r.inicioT) else { continue }
+            regs.append((ini, fim, r))
+        }
+        regs.reverse()
+        var extra: [Amostra] = []
+        let socBase = vivos.first?.soc ?? 0
+        for (a, b) in buracos where b.timeIntervalSince(a) > 5 {
+            var anterior = a
+            var soc = socBase
+            for x in regs where x.fim > a.addingTimeInterval(5) && x.ini < b.addingTimeInterval(-5) {
+                let r = x.r
+                let dur = max(1, Double(r.dur))
+                let pb = Double(max(r.eBatSai, r.eBatEntra)) * 3.6 / dur
+                let pc = Double(max(r.eCSai, r.eCEntra)) * 3.6 / dur
+                if r.soc != 255 { soc = Double(r.soc) }
+                let v = Double(r.vbat10mV) / 100
+                let ini = max(x.ini, a), fim = min(x.fim, b)
+                if ini.timeIntervalSince(anterior) > 90 {                    // parado entre os dois
+                    extra.append(Amostra(t: anterior.addingTimeInterval(1), pBat: 0, pUsbc: 0, soc: soc, vbat: v))
+                    extra.append(Amostra(t: ini.addingTimeInterval(-1), pBat: 0, pUsbc: 0, soc: soc, vbat: v))
+                }
+                extra.append(Amostra(t: ini, pBat: pb, pUsbc: pc, soc: soc, vbat: v))
+                extra.append(Amostra(t: fim, pBat: pb, pUsbc: pc, soc: soc, vbat: v))
+                anterior = fim
+            }
+            if b.timeIntervalSince(anterior) > 90 {
+                extra.append(Amostra(t: anterior.addingTimeInterval(1), pBat: 0, pUsbc: 0, soc: soc, vbat: 0))
+                extra.append(Amostra(t: b.addingTimeInterval(-1), pBat: 0, pUsbc: 0, soc: soc, vbat: 0))
+            }
+        }
+        return (extra + vivos).sorted { $0.t < $1.t }
+    }
+
+    /// "Esta sessão": do fim para trás, o trecho com potência passando (pausas de até 3 min não cortam).
+    /// Sem nada passando agora, a última sessão.
+    private func trechoDaSessao(_ pts: [Amostra]) -> ClosedRange<Date>? {
+        let ativo: (Amostra) -> Bool = { $0.pBat > 0.5 || $0.pUsbc > 0.5 }
+        guard let ultimo = pts.last(where: ativo) else { return nil }
+        var inicio = ultimo.t, visto = ultimo.t
+        for p in pts.reversed() where p.t <= ultimo.t && ativo(p) {
+            if visto.timeIntervalSince(p.t) > 180 { break }
+            inicio = p.t
+            visto = p.t
+        }
+        let agora = Date()
+        let fim = agora.timeIntervalSince(ultimo.t) < 180 ? agora : ultimo.t.addingTimeInterval(60)
+        return inicio.addingTimeInterval(-30)...max(fim, inicio.addingTimeInterval(60))
     }
 
     private var cartaoGrafico: some View {
         let agora = Date()
-        let corte = agora.addingTimeInterval(-Double(janelaMin) * 60)
-        let pts = pontos(desde: corte)
+        let pts = pontos(desde: agora.addingTimeInterval(-24 * 3600))
+        let janela = Double(janelaMin) * 60
+        let primeiro = min(pts.first?.t ?? agora, agora.addingTimeInterval(-janela))
+        let sessao = janelaMin == 0 ? trechoDaSessao(pts) : nil
+        let dominio = sessao ?? (primeiro...agora)
+        let mostrar = sessao.map { s in pts.filter { s.contains($0.t) } } ?? pts
         return Cartao(titulo: "Histórico", icone: "chart.xyaxis.line") {
             Picker("Gráfico", selection: $grafico) {
                 Text("Potência").tag(0)
                 Text("Carga").tag(1)
             }
             .pickerStyle(.segmented)
-            if pts.count < 2 {
+            if janelaMin == 0 && sessao == nil {
+                Text("Nenhuma carga ou descarga nas últimas 24 h.").font(.callout).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 160)
+            } else if mostrar.count < 2 {
                 Text("Juntando dados…").font(.callout).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 160)
-            } else if grafico == 0 {
-                Chart {
-                    ForEach(pts) { a in
-                        LineMark(x: .value("Hora", a.t), y: .value("W", a.pBat))
-                            .foregroundStyle(by: .value("Série", "Bateria"))
-                        LineMark(x: .value("Hora", a.t), y: .value("W", a.pUsbc))
-                            .foregroundStyle(by: .value("Série", "USB-C"))
-                    }
-                }
-                .chartForegroundStyleScale(["Bateria": Color.orange, "USB-C": Color.cyan])
-                .chartXScale(domain: corte...agora)
-                .chartYAxisLabel("W")
-                .frame(height: 180)
             } else {
-                Chart {
-                    ForEach(pts) { a in
-                        LineMark(x: .value("Hora", a.t), y: .value("%", a.soc))
-                            .foregroundStyle(Color.green)
-                    }
+                if grafico == 0 {
+                        Chart {
+                            ForEach(mostrar) { a in
+                                LineMark(x: .value("Hora", a.t), y: .value("W", a.pBat))
+                                    .foregroundStyle(by: .value("Série", "Bateria"))
+                                LineMark(x: .value("Hora", a.t), y: .value("W", a.pUsbc))
+                                    .foregroundStyle(by: .value("Série", "USB-C"))
+                            }
+                        }
+                        .chartForegroundStyleScale(["Bateria": Color.orange, "USB-C": Color.cyan])
+                        .chartYAxisLabel("W")
+                        .chartXScale(domain: dominio)
+                        .modifier(Rolagem(ativa: janelaMin > 0, janela: janela, posicao: $posX))
+                        .frame(height: 180)
+                } else {
+                        Chart {
+                            ForEach(mostrar) { a in
+                                LineMark(x: .value("Hora", a.t), y: .value("%", a.soc))
+                                    .foregroundStyle(Color.green)
+                            }
+                        }
+                        .chartYScale(domain: 0...100)
+                        .chartYAxisLabel("%")
+                        .chartXScale(domain: dominio)
+                        .modifier(Rolagem(ativa: janelaMin > 0, janela: janela, posicao: $posX))
+                        .frame(height: 180)
                 }
-                .chartYScale(domain: 0...100)
-                .chartXScale(domain: corte...agora)
-                .chartYAxisLabel("%")
-                .frame(height: 180)
             }
             Picker("Janela", selection: $janelaMin) {
                 Text("5 min").tag(5)
                 Text("15 min").tag(15)
                 Text("60 min").tag(60)
+                Text("Sessão").tag(0)
             }
             .pickerStyle(.segmented)
+            .onChange(of: janelaMin) { _, j in
+                posX = Date().addingTimeInterval(-Double(j) * 60)
+                fimVisto = Date()
+            }
+            .onChange(of: conv.historico.last?.t) { _, novo in
+                // acompanhando o fim (a borda direita perto do último ponto): segue junto
+                guard janelaMin > 0, let novo else { return }
+                if posX.addingTimeInterval(janela) >= fimVisto.addingTimeInterval(-15) {
+                    posX = novo.addingTimeInterval(-janela)
+                }
+                fimVisto = novo
+            }
+            if janelaMin > 0 {
+                Text("Arraste o gráfico para o lado para ver as últimas 24 h.")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -285,5 +351,23 @@ struct PainelView: View {
             .font(.caption2)
             .foregroundStyle(.tertiary)
             .padding(.top, 8)
+    }
+}
+
+/// Gráfico que rola para o lado (janela de `janela` segundos), ou fixo (a sessão inteira).
+struct Rolagem: ViewModifier {
+    let ativa: Bool
+    let janela: Double
+    @Binding var posicao: Date
+
+    func body(content: Content) -> some View {
+        if ativa {
+            content
+                .chartScrollableAxes(.horizontal)
+                .chartXVisibleDomain(length: janela)
+                .chartScrollPosition(x: $posicao)
+        } else {
+            content
+        }
     }
 }

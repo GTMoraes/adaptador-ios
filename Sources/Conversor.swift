@@ -769,6 +769,22 @@ final class Conversor: NSObject, ObservableObject {
         if mudou { UserDefaults.standard.set(Array(vistas), forKey: chave) }
     }
 
+    /// Bateria de uma sessão do histórico escolhida à mão (nil = a que o ESP32 gravou). Se a descarga já estava
+    /// na capacidade aprendida de outra bateria, sai de lá; a média é refeita com a bateria certa.
+    func mudarBateria(_ s: Sessao, para id: Int?) {
+        let chave = "h\(s.seg)-\(s.id)"
+        for i in perfis.indices {
+            guard var l = perfis[i].aprendidas, l.contains(where: { $0.id == chave }) else { continue }
+            l.removeAll { $0.id == chave }
+            perfis[i].aprendidas = l.isEmpty ? nil : l
+            perfis[i].medidaWh = l.isEmpty ? nil : l.map(\.wh).reduce(0, +) / Double(l.count)
+        }
+        var vistas = Set(UserDefaults.standard.stringArray(forKey: "sessoesAprendidas") ?? [])
+        vistas.remove(chave)
+        UserDefaults.standard.set(Array(vistas), forKey: "sessoesAprendidas")
+        Historico.shared.defineBateria(s, perfil: id.map { UInt8($0 & 0x0F) })   // refaz e reavalia
+    }
+
     private func registraMedida(perfil id: Int, id idMedida: String, wh: Double, data: Date) {
         guard let i = perfis.firstIndex(where: { $0.id == id }) else { return }
         var p = perfis[i]

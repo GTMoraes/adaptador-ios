@@ -279,25 +279,44 @@ struct LinhaSessao: View {
 }
 
 struct SessaoView: View {
-    let sessao: Sessao
+    private let inicial: Sessao
     @EnvironmentObject var conv: Conversor
     @ObservedObject private var hist = Historico.shared
     @State private var novaData = Date()
     @State private var guardado = false
     @State private var repetido: ResultadoCapacidade?
+    @State private var zoom = 0                // minutos visíveis; 0 = a sessão inteira
+
+    init(sessao: Sessao) { inicial = sessao }
+
+    /// A versão atual da sessão (muda quando a bateria é trocada à mão).
+    private var sessao: Sessao { hist.sessoes.first { $0.id == inicial.id } ?? inicial }
 
     var body: some View {
+        let pts = pontos
+        let total = max(1, pts.last?.minuto ?? 1)
         List {
             Section {
                 Chart {
-                    ForEach(pontos, id: \.minuto) { p in
+                    ForEach(pts, id: \.minuto) { p in
                         LineMark(x: .value("Minuto", p.minuto), y: .value("W", p.watts))
                             .foregroundStyle(sessao.carga ? Color.green : Color.orange)
                     }
                 }
+                .chartXScale(domain: 0...total)
                 .chartXAxisLabel("minutos")
                 .chartYAxisLabel("W")
+                .modifier(RolagemMinutos(ativa: zoom > 0 && Double(zoom) < total, janela: Double(zoom)))
                 .frame(height: 180)
+                if total > 5 {
+                    Picker("Zoom", selection: $zoom) {
+                        Text("5 min").tag(5)
+                        if total > 15 { Text("15 min").tag(15) }
+                        if total > 60 { Text("60 min").tag(60) }
+                        Text("Sessão").tag(0)
+                    }
+                    .pickerStyle(.segmented)
+                }
             } header: {
                 Text("Potência na bateria (média de cada minuto)")
             }
@@ -305,7 +324,22 @@ struct SessaoView: View {
                 Linha(rotulo: "Início", valor: sessao.inicio.map { $0.formatted(date: .abbreviated, time: .shortened) }
                       ?? "sem data")
                 Linha(rotulo: "Duração", valor: Fmt.duracao(TimeInterval(sessao.segundos)))
-                Linha(rotulo: "Bateria em uso", valor: conv.nomeDaBateria(sessao.perfil))
+                LabeledContent("Bateria em uso") {
+                    Menu {
+                        ForEach(conv.perfis) { p in
+                            Button(p.nome) { conv.mudarBateria(sessao, para: p.id) }
+                        }
+                        if hist.temBateriaManual(sessao) {
+                            Divider()
+                            Button("Voltar à que o ESP32 gravou") { conv.mudarBateria(sessao, para: nil) }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(conv.nomeDaBateria(sessao.perfil))
+                            Image(systemName: "chevron.up.chevron.down").font(.caption2)
+                        }
+                    }
+                }
                 Linha(rotulo: "Bateria", valor: "−" + Fmt.wh(sessao.whBatSaiu) + " · +" + Fmt.wh(sessao.whBatEntrou))
                 Linha(rotulo: "USB-C", valor: "−" + Fmt.wh(sessao.whCSaiu) + " · +" + Fmt.wh(sessao.whCEntrou))
                 Linha(rotulo: "Carga", valor: "−\(sessao.mahSaiu) mAh · +\(sessao.mahEntrou) mAh")
@@ -409,6 +443,22 @@ struct CSVHistorico: Transferable {
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("historico-adaptador.csv")
             try texto.write(to: url, atomically: true, encoding: .utf8)
             return SentTransferredFile(url)
+        }
+    }
+}
+
+/// Gráfico de uma sessão que rola para o lado quando o zoom mostra só um pedaço.
+struct RolagemMinutos: ViewModifier {
+    let ativa: Bool
+    let janela: Double
+
+    func body(content: Content) -> some View {
+        if ativa {
+            content
+                .chartScrollableAxes(.horizontal)
+                .chartXVisibleDomain(length: janela)
+        } else {
+            content
         }
     }
 }
