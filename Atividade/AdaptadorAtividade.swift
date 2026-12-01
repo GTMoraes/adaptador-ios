@@ -22,7 +22,8 @@ struct AdaptadorLiveActivity: Widget {
                 // As regiões laterais encostam na curvatura da ilha: sem margem,
                 // o primeiro e o último caractere saem cortados.
                 DynamicIslandExpandedRegion(.leading) {
-                    Bloco(titulo: context.state.estado == AdaptadorAtributos.carregando ? "entrando" : "na USB-C",
+                    Bloco(titulo: context.state.estado == AdaptadorAtributos.carregando
+                          ? "entrando" : "na " + (context.state.portaSaida ?? "USB-C"),
                           valor: F.w(context.state.pUsbc))
                         .padding(.leading, 10)
                 }
@@ -177,7 +178,7 @@ private struct CartaoBloqueio: View {
             HStack(spacing: 14) {
                 Bloco(titulo: "bateria", valor: F.soc(s))
                 Bloco(titulo: "na bateria", valor: F.w(s.pBat))
-                Bloco(titulo: "USB-C", valor: "\(F.v(s.vUsbc)) · \(F.a(s.iUsbc))")
+                Bloco(titulo: s.portaSaida == "USB-A" ? "USB-A" : "USB-C", valor: "\(F.v(s.vUsbc)) · \(F.a(s.iUsbc))")
                 if let e = s.eficiencia {
                     Bloco(titulo: "eficiência", valor: F.pct(e * 100))
                 }

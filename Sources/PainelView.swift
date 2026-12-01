@@ -20,6 +20,7 @@ struct PainelView: View {
                             cartaoBateria(t)
                             cartaoUsbc(t)
                         }
+                        if t.usbaV != nil { cartaoUsbA(t) }
                         cartaoEficiencia(t)
                         GraficoPainelView(g: grafico)
                         cartaoEnergia(t)
@@ -120,10 +121,24 @@ struct PainelView: View {
     // MARK: Cartões
 
     private func cartaoBateria(_ t: Telemetria) -> some View {
-        Cartao(titulo: "Bateria", icone: "battery.75percent") {
+        // v9.4: com a USB-A, a corrente da bateria é estimada (≈): ninguém a mede nessa saída
+        let est = t.bateriaEstimada ? "≈ " : ""
+        return Cartao(titulo: "Bateria", icone: "battery.75percent") {
             Grandeza(valor: Fmt.v(t.vbat), rotulo: "tensão")
-            Grandeza(valor: Fmt.a(t.ibat), rotulo: t.carregando ? "entrando" : (t.descarregando ? "saindo" : "corrente"))
-            Grandeza(valor: Fmt.w(t.pBat), rotulo: "potência")
+            Grandeza(valor: est + Fmt.a(t.ibatTotal), rotulo: t.carregando ? "entrando" : (t.descarregando ? "saindo" : "corrente"))
+            Grandeza(valor: est + Fmt.w(t.pBat), rotulo: "potência")
+        }
+    }
+
+    /// v9.4: a USB-A, medida pelo U2 (a mesma conta da tela do conversor).
+    private func cartaoUsbA(_ t: Telemetria) -> some View {
+        Cartao(titulo: "USB-A", icone: "cable.connector.horizontal") {
+            HStack(spacing: 8) {
+                Grandeza(valor: Fmt.v(t.usbaV ?? 0), rotulo: "tensão")
+                Grandeza(valor: Fmt.a(t.usbaEmUso ? t.usbaA : 0), rotulo: t.usbaEmUso ? "saindo" : "nada ligado")
+                Grandeza(valor: Fmt.w(t.pUsbA), rotulo: "potência")
+                Grandeza(valor: Fmt.wh(t.eSaiuA), rotulo: "saiu por ela")
+            }
         }
     }
 
@@ -143,14 +158,18 @@ struct PainelView: View {
                         .font(.system(size: 34, weight: .bold, design: .rounded))
                         .monospacedDigit()
                     Spacer()
-                    let perda = t.descarregando ? t.pBat - t.pUsbc : t.pUsbc - t.pBat
+                    // só o caminho do IP2366 (a USB-A tem a bateria estimada)
+                    let perda = t.carregando ? t.pUsbc - t.pBatIP : t.pBatIP - t.pUsbc
                     VStack(alignment: .trailing, spacing: 2) {
                         Text("perda ≈ \(Fmt.w(max(0, perda)))").monospacedDigit()
-                        Text(t.descarregando ? "bateria → USB-C" : "USB-C → bateria")
+                        Text(t.carregando ? "USB-C → bateria" : "bateria → USB-C")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     .font(.callout)
                 }
+            } else if t.soUsbA {
+                Text("Na USB-A a bateria não é medida: o app conta \(Fmt.pct(Telemetria.eficUsbA * 100)) (estimada).")
+                    .font(.callout).foregroundStyle(.secondary)
             } else {
                 Text("Aparece quando houver potência passando.")
                     .font(.callout).foregroundStyle(.secondary)
@@ -160,9 +179,11 @@ struct PainelView: View {
 
     private func cartaoEnergia(_ t: Telemetria) -> some View {
         Cartao(titulo: "Energia desde que a bateria foi encaixada", icone: "bolt.batteryblock") {
-            Linha(rotulo: "Saiu da bateria", valor: "\(Fmt.wh(t.eSaiuBat)) · \(Fmt.mah(t.mahSaiu))")
+            Linha(rotulo: "Saiu da bateria", valor: (t.eSaiuBatA > 0.005 ? "≈ " : "") + Fmt.wh(t.eSaiuBat)
+                  + " · \(Fmt.mah(t.mahSaiu))")
             Linha(rotulo: "Entrou na bateria", valor: "\(Fmt.wh(t.eEntrouBat)) · \(Fmt.mah(t.mahEntrou))")
             Linha(rotulo: "Saiu pela USB-C", valor: Fmt.wh(t.eSaiuC))
+            if t.usbaV != nil { Linha(rotulo: "Saiu pela USB-A", valor: Fmt.wh(t.eSaiuA)) }
             Linha(rotulo: "Entrou pela USB-C", valor: Fmt.wh(t.eEntrouC))
             Linha(rotulo: "Tempo ligado", valor: Fmt.duracao(TimeInterval(t.uptimeU2)))
         }
@@ -389,11 +410,12 @@ struct GraficoPainelView: View {
                             LineMark(x: .value("Hora", a.t), y: .value("W", a.pBat))
                                 .foregroundStyle(by: .value("Série", "Bateria"))
                                 .interpolationMethod(.monotone)
+                            // v9.4: USB-C e USB-A somadas (o que sai pelas portas, ou entra pela USB-C na carga)
                             LineMark(x: .value("Hora", a.t), y: .value("W", a.pUsbc))
-                                .foregroundStyle(by: .value("Série", "USB-C"))
+                                .foregroundStyle(by: .value("Série", "Portas"))
                                 .interpolationMethod(.monotone)
                         }
-                        .chartForegroundStyleScale(["Bateria": Color.orange, "USB-C": Color.cyan])
+                        .chartForegroundStyleScale(["Bateria": Color.orange, "Portas": Color.cyan])
                         .chartYAxisLabel("W")
                         .chartXScale(domain: f)
                         .chartPlotStyle { area in area.clipped() }      // a linha não passa da borda

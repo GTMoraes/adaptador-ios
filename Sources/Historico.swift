@@ -27,6 +27,8 @@ struct Registro: Hashable {
     /// O IP2366 disse que a carga completou (no fim deste minuto).
     var cheia: Bool { flags & 0x04 != 0 }
     var cobreSono: Bool { flags & 0x08 != 0 }
+    /// ESP32 v9.4: a USB-A foi usada: eCSai inclui o que saiu por ela e eBatSai a estimativa da bateria.
+    var usbA: Bool { flags & 0x40 != 0 }
     /// Só arredondamento do U2 com tudo parado (1–2 mWh, potência ~0): bateria cheia no carregador, em repouso.
     /// Não abre nem faz parte de sessão (o ESP32 v9.3 nem grava mais).
     var fantasma: Bool {
@@ -114,6 +116,8 @@ struct Sessao: Identifiable, Hashable {
     let perfil: UInt8
     var seg: UInt16 { registros.first?.seg ?? 0 }
     var temData: Bool { inicio != nil }
+    /// v9.4: a USB-A foi usada em algum registro (a saída inclui ela; a bateria tem parte estimada).
+    var usbA: Bool { registros.contains { $0.usbA } }
 }
 
 /// Totais de um dia, com as 24 horas.
@@ -126,6 +130,8 @@ struct DiaHist: Identifiable, Hashable {
     var horaSaiu = [Double](repeating: 0, count: 24)
     var horaEntrou = [Double](repeating: 0, count: 24)
     var sessoes: [Sessao] = []
+    /// v9.4: a USB-A foi usada no dia.
+    var usbA = false
 }
 
 @MainActor
@@ -444,6 +450,7 @@ final class Historico: ObservableObject {
             guard let quando = data(seg: r.seg, s: r.t) else { continue }
             let dia = cal.startOfDay(for: quando)
             var d = porDia[dia] ?? DiaHist(id: dia)
+            if r.usbA { d.usbA = true }
             let h = cal.component(.hour, from: quando)
             let saiu = Double(r.eBatSai) / 1000, entrou = Double(r.eBatEntra) / 1000
             d.whBatSaiu += saiu

@@ -877,7 +877,7 @@ final class Conversor: NSObject, ObservableObject {
     /// App fechado e começou uma carga ou descarga: o iOS não deixa criar a Live Activity
     /// em segundo plano, então vai uma notificação; o toque abre o app e ela começa.
     private func convidarAoVivo(_ t: Telemetria) {
-        let titulo = t.carregando ? "Carregando a bateria · \(Fmt.w(t.pUsbc))" : "Alimentando · \(Fmt.w(t.pUsbc))"
+        let titulo = t.carregando ? "Carregando a bateria · \(Fmt.w(t.pUsbc))" : "Alimentando · \(Fmt.w(t.pPortas))"
         var texto = "Toque para ver ao vivo na tela de bloqueio."
         if t.socValida { texto += " Bateria em \(Fmt.pct(t.soc))." }
         avisar(titulo, texto, id: "aovivo")
@@ -914,7 +914,7 @@ final class Conversor: NSObject, ObservableObject {
         if t.seq != ultimoSeq, t.dadosFrescos {
             ultimoSeq = t.seq
             historico.append(Amostra(t: Date(), pBat: t.descarregando || t.carregando ? t.pBat : 0,
-                                     pUsbc: t.pUsbc, soc: t.soc, vbat: t.vbat))
+                                     pUsbc: t.pPortas, soc: t.soc, vbat: t.vbat))   // v9.4: com a USB-A
             if historico.count > 3600 { historico.removeFirst(historico.count - 3600) }
             processaTeste(t)
 

@@ -19,6 +19,7 @@ struct AjustesView: View {
                 telaDoConversor
                 ventoinha
                 contadores
+                usbA
                 avisos
                 liveActivity
                 telinhaESP32
@@ -294,6 +295,36 @@ struct AjustesView: View {
             Text("Contadores")
         } footer: {
             Text("Os contadores também zeram sozinhos quando a bateria é tirada do conversor.")
+        }
+    }
+
+    /// v9.4: a USB-A pelo sensor do U2, com a média de 10 s para ver se o próprio ESP32 aparece nele.
+    private var usbA: some View {
+        Section {
+            if let t = conv.tel, let v = t.usbaV {
+                LabeledContent("Agora", value: t.usbaEmUso
+                               ? "\(Fmt.v(v)) · \(Fmt.a(t.usbaA)) · \(Fmt.w(t.pUsbA))"
+                               : "nada ligado · \(Fmt.v(v))")
+                LabeledContent("Sensor, média de 10 s", value: "\(Int((t.usbaMediaMA ?? 0).rounded())) mA")
+                LabeledContent("Saiu por ela", value: Fmt.wh(t.eSaiuA))
+                if t.wifi != nil {
+                    Toggle("Wi-Fi do adaptador ligado", isOn: Binding(
+                        get: { !t.wifiDesligadoApp },
+                        set: { liga in _ = conv.wifiManual(liga ? 0 : 1) }))
+                        .disabled(conv.conexao != .conectado)
+                }
+            } else {
+                Text("Precisa do ESP32 v9.4 (atualize por Wi-Fi).")
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("USB-A")
+        } footer: {
+            Text("O ESP32 lê o mesmo sensor da tela do conversor (18 mA por unidade). Conta como ligado acima de "
+                 + "~130 mA na média de 5 s. A bateria não é medida nessa saída: o que sai dela é estimado "
+                 + "como USB-A ÷ \(Fmt.n(Telemetria.eficUsbA, 2)).\n"
+                 + "Teste: com nada na USB-A, olhe a média de 10 s com o Wi-Fi do adaptador ligado e depois "
+                 + "desligado (espere uns 15 s em cada). Se mudar, o consumo do próprio ESP32 passa pelo sensor.")
         }
     }
 

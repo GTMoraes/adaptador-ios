@@ -74,6 +74,17 @@ struct Telemetria: Equatable {
     var envioHttp: Bool { mqttVia == 2 }
     /// v9.3: segundos entre os registros do histórico (byte 103; nil = firmware antigo, 1 por minuto).
     var registroS: Int? = nil
+    /// ESP32 v9.4: USB-A, medida pelo ADC do U2 (ela não passa pelo IP2366). nil = firmware sem ela.
+    var usbaV: Double? = nil
+    var usbaA = 0.0
+    var usbaEmUso = false
+    /// Média de 10 s do sensor de corrente da USB-A (mA), mesmo com nada ligado: diagnóstico.
+    var usbaMediaMA: Double? = nil
+    /// Wh que saíram pela USB-A e Wh estimados que saíram da bateria por ela (já somados em `eSaiuBat`).
+    var eSaiuA = 0.0
+    var eSaiuBatA = 0.0
+    /// Eficiência estimada do regulador de 5 V da USB-A (ninguém mede a corrente da bateria nela).
+    static let eficUsbA = 0.88
     var tlsDiagnostico: String? {
         if envioHttp {
             switch tlsErro {
@@ -192,7 +203,8 @@ struct Telemetria: Equatable {
     var ventoinha: Bool     { flags & 0x04 != 0 }
     var luzDeFundo: Bool    { flags & 0x10 != 0 }
     var socValida: Bool     { flags & 0x20 != 0 || socPelaEnergia }
-    var descarregando: Bool { flags & 0x40 != 0 }
+    /// Saindo pela USB-C (o IP2366 diz) ou pela USB-A (v9.4).
+    var descarregando: Bool { flags & 0x40 != 0 || (usbaEmUso && flags & 0x80 == 0) }
     var carregando: Bool    { flags & 0x80 != 0 }
     var cargaCompleta: Bool { carregando && (s31 & 0x10) != 0 }
     var dadosFrescos: Bool  { link & 0x01 != 0 }
@@ -200,7 +212,9 @@ struct Telemetria: Equatable {
     /// Rótulo, ícone e cor do estado. Com a carga completa e o carregador ainda ligado,
     /// o IP2366 continua dizendo "carregando" com 0 A: aí o certo é "Bateria cheia".
     var cheiaNoCarregador: Bool { estado == .carregando && cargaCompleta }
-    var rotuloEstado: String { cheiaNoCarregador ? "Bateria cheia" : estado.rotulo }
+    var rotuloEstado: String {
+        cheiaNoCarregador ? "Bateria cheia" : (soUsbA ? "Alimentando pela USB-A" : estado.rotulo)
+    }
     var iconeEstado: String { cheiaNoCarregador ? "checkmark.circle.fill" : estado.icone }
     var corEstado: Color { cheiaNoCarregador ? .green : estado.cor }
 
@@ -209,14 +223,29 @@ struct Telemetria: Equatable {
     /// O ESP32 reiniciou o U2 (a telinha) no último minuto, porque ele parou de responder.
     var u2ReiniciadoAgora: Bool { link & 0x08 != 0 }
 
-    /// Potência na bateria (W).
-    var pBat: Double { vbat * ibat }
+    /// Potência na bateria (W): a do IP2366 mais a estimativa da USB-A (fora da carga).
+    var pBat: Double { pBatIP + (bateriaEstimada ? pUsbA / Self.eficUsbA : 0) }
+    /// Só o que o IP2366 mede (USB-C).
+    var pBatIP: Double { vbat * ibat }
+    /// Corrente da bateria com a estimativa da USB-A.
+    var ibatTotal: Double { bateriaEstimada && vbat > 5 ? ibat + pUsbA / Self.eficUsbA / vbat : ibat }
+    /// Parte da potência da bateria é estimada (USB-A em uso fora da carga).
+    var bateriaEstimada: Bool { usbaEmUso && !carregando }
+
+    /// W saindo pela USB-A (só com algo ligado nela).
+    var pUsbA: Double { usbaEmUso ? (usbaV ?? 0) * usbaA : 0 }
+    /// Só a USB-A: o IP2366 nem carrega nem descarrega.
+    var soUsbA: Bool { usbaEmUso && flags & 0xC0 == 0 }
+    /// W nas portas: entrando pela USB-C na carga; saindo pela USB-C e pela USB-A no resto.
+    var pPortas: Double { carregando ? pUsbc : pUsbc + pUsbA }
+    /// Wh que saíram pelas portas (USB-C e USB-A).
+    var eSaida: Double { eSaiuC + eSaiuA }
 
     /// Eficiência da conversão: saindo = USB-C / bateria; carregando = bateria / USB-C.
-    /// Só com potência suficiente para a conta fazer sentido.
+    /// Só com potência suficiente para a conta fazer sentido, e só o caminho do IP2366 (a USB-A é estimada).
     var eficiencia: Double? {
-        if descarregando, pBat > 3, pUsbc > 1 { return min(pUsbc / pBat, 1.0) }
-        if carregando, pUsbc > 3, pBat > 1 { return min(pBat / pUsbc, 1.0) }
+        if flags & 0x40 != 0, pBatIP > 3, pUsbc > 1 { return min(pUsbc / pBatIP, 1.0) }
+        if carregando, pUsbc > 3, pBatIP > 1 { return min(pBatIP / pUsbc, 1.0) }
         return nil
     }
 
@@ -349,6 +378,15 @@ struct Telemetria: Equatable {
             } else {
                 t.mbedErro = u16(103)
             }
+        }
+        if b.count >= 123, b[113] & 0x02 != 0 {          // ESP32 v9.4: USB-A
+            t.usbaV = Double(u16(107)) / 1000
+            t.usbaA = Double(u16(109)) / 1000
+            t.usbaMediaMA = Double(u16(111)) / 10 * 18.3
+            t.usbaEmUso = b[113] & 0x01 != 0
+            t.eSaiuA = Double(u32(115)) / 1000
+            t.eSaiuBatA = Double(u32(119)) / 1000
+            t.eSaiuBat += t.eSaiuBatA
         }
         return t
     }

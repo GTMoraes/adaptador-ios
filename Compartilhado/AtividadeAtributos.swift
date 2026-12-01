@@ -24,6 +24,9 @@ struct AdaptadorAtributos: ActivityAttributes {
         var ventoinha: Bool
         var resumo: String?           // ao terminar: "Entregou 12 Wh em 40 min"
         var atualizado: Date
+        /// v9.4: por onde sai (nil = USB-C; "USB-A"; "USB-C e A"). pUsbc passa a ser a soma das portas,
+        /// e vUsbc/iUsbc são os da USB-A quando só ela está em uso.
+        var portaSaida: String? = nil
     }
 
     var nome: String

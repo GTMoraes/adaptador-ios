@@ -170,6 +170,7 @@ final class AtividadeAoVivo: ObservableObject {
         s.pUsbc = 0
         s.pBat = 0
         s.iUsbc = 0
+        s.portaSaida = nil
         s.fim = nil
         s.inicioFim = nil
         s.energiaSessao = 0
@@ -213,7 +214,7 @@ final class AtividadeAoVivo: ObservableObject {
     }
 
     private static func contador(_ t: Telemetria, _ e: Int) -> Double {
-        e == AdaptadorAtributos.carregando ? t.eEntrouBat : t.eSaiuC
+        e == AdaptadorAtributos.carregando ? t.eEntrouBat : t.eSaida     // v9.4: com a USB-A
     }
 
     private func mudouFirme(de antes: Int, para depois: Int, _ t: Telemetria) {
@@ -388,15 +389,18 @@ final class AtividadeAoVivo: ObservableObject {
             baseCandidato = contador
         }
         let base = Self.ativo(firme) ? baseEnergia : baseCandidato
+        // v9.4: a USB-A entra na potência das portas; só ela: tensão e corrente dela
+        let soA = t.soUsbA
+        let porta: String? = t.usbaEmUso && !t.carregando ? (soA ? "USB-A" : "USB-C e A") : nil
 
         return AdaptadorAtributos.ContentState(
             estado: estado,
             soc: t.soc,
             socValida: t.socValida,
-            pUsbc: ativo ? t.pUsbc : 0,
+            pUsbc: ativo ? t.pPortas : 0,
             pBat: ativo ? t.pBat : 0,
-            vUsbc: t.vsys,
-            iUsbc: ativo ? t.isys : 0,
+            vUsbc: soA ? (t.usbaV ?? 0) : t.vsys,
+            iUsbc: ativo ? (soA ? t.usbaA : t.isys) : 0,
             vBat: t.vbat,
             eficiencia: t.eficiencia,
             energiaSessao: emSessao ? max(0, contador - base) : 0,
@@ -405,7 +409,8 @@ final class AtividadeAoVivo: ObservableObject {
             cheia: t.cargaCompleta,
             ventoinha: t.ventoinha,
             resumo: emSessao ? nil : resumo,
-            atualizado: agora)
+            atualizado: agora,
+            portaSaida: ativo ? porta : nil)
     }
 
     static func codigo(_ t: Telemetria) -> Int {

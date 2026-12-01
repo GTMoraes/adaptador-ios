@@ -225,7 +225,7 @@ struct DiaView: View {
                 Linha(rotulo: "Saiu", valor: Fmt.wh(dia.whBatSaiu))
                 Linha(rotulo: "Entrou", valor: Fmt.wh(dia.whBatEntrou))
             }
-            Section("USB-C") {
+            Section(dia.usbA ? "USB-C e USB-A" : "USB-C") {
                 Linha(rotulo: "Saiu", valor: Fmt.wh(dia.whCSaiu))
                 Linha(rotulo: "Entrou", valor: Fmt.wh(dia.whCEntrou))
             }
@@ -367,8 +367,11 @@ struct SessaoView: View {
                         }
                     }
                 }
-                Linha(rotulo: "Bateria", valor: "−" + Fmt.wh(sessao.whBatSaiu) + " · +" + Fmt.wh(sessao.whBatEntrou))
-                Linha(rotulo: "USB-C", valor: "−" + Fmt.wh(sessao.whCSaiu) + " · +" + Fmt.wh(sessao.whCEntrou))
+                // v9.4: com a USB-A, o que saiu da bateria tem parte estimada e a saída soma as duas portas
+                Linha(rotulo: "Bateria", valor: (sessao.usbA ? "≈ −" : "−") + Fmt.wh(sessao.whBatSaiu)
+                      + " · +" + Fmt.wh(sessao.whBatEntrou))
+                Linha(rotulo: sessao.usbA ? "USB-C e USB-A" : "USB-C",
+                      valor: "−" + Fmt.wh(sessao.whCSaiu) + " · +" + Fmt.wh(sessao.whCEntrou))
                 Linha(rotulo: "Carga", valor: "−\(sessao.mahSaiu) mAh · +\(sessao.mahEntrou) mAh")
                 if let a = sessao.socInicio, let b = sessao.socFim {
                     Linha(rotulo: "Porcentagem", valor: "\(a)% → \(b)%")
@@ -409,9 +412,10 @@ struct SessaoView: View {
                         }
                     }
                 } footer: {
-                    Text(sessao.carga
+                    Text((sessao.carga
                          ? "Para uma carga que começou com a bateria vazia e foi até completar (vale pelos mAh)."
                          : "Para uma descarga que começou com a bateria cheia e foi até o conversor desligar.")
+                         + (sessao.usbA ? " Teve USB-A: o que saiu da bateria por ela é estimado (÷ 0,88)." : ""))
                 }
             }
             if !sessao.temData {
@@ -479,6 +483,7 @@ struct SessaoView: View {
     }
 
     private var eficiencia: Double? {
+        if sessao.usbA { return nil }          // v9.4: a bateria na USB-A é estimada
         if sessao.carga, sessao.whCEntrou > 0.05 { return min(1, sessao.whBatEntrou / sessao.whCEntrou) }
         if !sessao.carga, sessao.whBatSaiu > 0.05 { return min(1, sessao.whCSaiu / sessao.whBatSaiu) }
         return nil

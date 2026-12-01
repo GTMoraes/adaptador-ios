@@ -145,13 +145,13 @@ final class MotorAlertas {
                 if prefs.metade, !avisouMetade, soc <= 50 {
                     avisouMetade = true
                     saida.append(Alerta(id: "metade", titulo: "Meia bateria",
-                                        texto: "A bateria chegou a \(Fmt.pct(soc)) alimentando \(Fmt.w(t.pUsbc))\(textoDura(tempoRestante))."))
+                                        texto: "A bateria chegou a \(Fmt.pct(soc)) alimentando \(Fmt.w(t.pPortas))\(textoDura(tempoRestante))."))
                 }
                 if prefs.bateriaFraca, !avisouFraca, soc <= Double(prefs.limiteFraca) {
                     avisouFraca = true
                     avisouMetade = true
                     saida.append(Alerta(id: "fraca", titulo: "Bateria fraca",
-                                        texto: "\(Fmt.pct(soc)) restantes alimentando \(Fmt.w(t.pUsbc))\(textoDura(tempoRestante))."))
+                                        texto: "\(Fmt.pct(soc)) restantes alimentando \(Fmt.w(t.pPortas))\(textoDura(tempoRestante))."))
                 }
                 if prefs.bateriaCritica, !avisouCritica, soc <= 10 {
                     avisouCritica = true
@@ -183,7 +183,7 @@ final class MotorAlertas {
         // 3. potência dentro da sessão
         if var s = sessao, firme == s.tipo {
             if t.descarregando, t.ibat > 0.5, t.vbat > 5 { s.vMinCarga = min(s.vMinCarga, t.vbat) }
-            let p = t.pUsbc
+            let p = t.pPortas      // v9.4: com a USB-A
             s.amostras += 1
             s.ema = s.amostras == 1 ? p : s.ema + (p - s.ema) / 15
             if s.amostras >= 10 { s.pico = max(s.pico, s.ema) }
@@ -214,7 +214,7 @@ final class MotorAlertas {
                 if s.sFim >= 60 {
                     s.avisouFim = true
                     saida.append(Alerta(id: "fimdisp", titulo: "O aparelho parece quase carregado",
-                                        texto: "Está puxando só ~\(Fmt.w(s.ema)) (chegou a \(Fmt.w(s.pico))). Entregues \(Fmt.wh(max(0, t.eSaiuC - s.eInicialC))) até agora."))
+                                        texto: "Está puxando só ~\(Fmt.w(s.ema)) (chegou a \(Fmt.w(s.pico))). Entregues \(Fmt.wh(max(0, t.eSaida - s.eInicialC))) até agora."))
                 }
             } else {
                 s.sFim = 0
@@ -257,7 +257,7 @@ final class MotorAlertas {
         if let s = sessao, s.tipo != depois {
             let dur = agora.timeIntervalSince(s.inicio)
             if s.tipo == .saindo, prefs.parouSaida, dur >= 30 {
-                let wh = max(0, t.eSaiuC - s.eInicialC)
+                let wh = max(0, t.eSaida - s.eInicialC)
                 let vCorte = s.vMinCarga < 90 ? s.vMinCarga : t.vbat
                 if (t.socValida && t.soc <= 3) || (t.vbat > 5 && t.vbat < 16.3) || vCorte < 15.3 {
                     var texto = "O conversor desligou a saída com a bateria em \(Fmt.v(vCorte)), com carga"
@@ -278,13 +278,13 @@ final class MotorAlertas {
         }
         // começo de sessão nova
         if depois == .saindo || depois == .carregando {
-            sessao = Sessao(tipo: depois, inicio: agora, eInicialC: depois == .saindo ? t.eSaiuC : t.eEntrouC,
+            sessao = Sessao(tipo: depois, inicio: agora, eInicialC: depois == .saindo ? t.eSaida : t.eEntrouC,
                             eInicialBat: depois == .saindo ? t.eSaiuBat : t.eEntrouBat, socInicial: t.soc)
             // "inicio" sai também para o convite da Live Activity; o Conversor decide qual dos dois mandar
             if prefs.inicio || prefs.convite, antes != nil {
                 if depois == .saindo {
                     saida.append(Alerta(id: "inicio", titulo: "Alimentando um aparelho",
-                                        texto: "\(Fmt.w(t.pUsbc)) saindo pela USB-C. Bateria em \(Fmt.pct(t.soc))."))
+                                        texto: "\(Fmt.w(t.pPortas)) saindo pela \(t.soUsbA ? "USB-A" : (t.usbaEmUso ? "USB-C e pela USB-A" : "USB-C")). Bateria em \(Fmt.pct(t.soc))."))
                 } else {
                     saida.append(Alerta(id: "inicio", titulo: "Carregando a bateria",
                                         texto: "\(Fmt.w(t.pUsbc)) entrando (\(Fmt.v(t.vsys))). Bateria em \(Fmt.pct(t.soc))."))
