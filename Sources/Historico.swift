@@ -142,6 +142,12 @@ struct Sessao: Identifiable, Hashable {
     var whBatA: Double { whASaiu / Telemetria.eficUsbA }
     /// Líquido da bateria (+ ganhou, − perdeu): numa carga com a USB-A ligada, o que sobrou.
     var whBatLiq: Double { whBatEntrou - whBatSaiu }
+    /// Conta como sessão: 0,3 Wh ou mais na bateria ou nas portas (a mesma regra das estatísticas do ESP32).
+    /// As "carguinhas" de um aparelho já cheio (liga e desliga sozinho) e os retoques do carregador na
+    /// bateria cheia ficam de fora da lista; a energia delas continua nos totais do dia.
+    var relevante: Bool {
+        max(whBatSaiu, whBatEntrou) >= 0.3 || whCSaiu + whCEntrou + whASaiu >= 0.3
+    }
     var whBatC: Double { max(0, whBatSaiu - whBatA) }
 }
 
@@ -472,6 +478,7 @@ final class Historico: ObservableObject {
                               soc: r.soc == 255 ? nil : Double(r.soc))
         }.sorted { $0.ini < $1.ini }
         if let f = filtroPerfil { lista = lista.filter { $0.perfil == f } }
+        lista = lista.filter(\.relevante)
         sessoes = lista.reversed()
         semData = lista.filter { !$0.temData }
         // dias

@@ -69,6 +69,15 @@ struct PainelView: View {
                     Label(t.rotuloEstado, systemImage: t.iconeEstado)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(t.corEstado)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                    if let x = t.rotuloEstado2 {         // v9.5: a USB-A numa linha só dela
+                        Text(x)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(t.corEstado.opacity(0.8))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
                 }
             }
             .frame(width: 220, height: 220)
@@ -252,25 +261,43 @@ struct PontoSinal<X: Plottable>: Identifiable {
     let sai: Double
 }
 
-/// v9.5: gráfico de potência com sinal, o mesmo no Painel e na sessão do Histórico. Acima do zero, o que entra
-/// (verde, área); abaixo, o que sai (laranja, área); a linha azul é a bateria líquida (acima do zero ganhando
-/// energia, abaixo perdendo). Carregar pela USB-C com a USB-A ligada aparece como as duas áreas ao mesmo tempo.
+/// v9.5: gráfico de potência, o mesmo no Painel e na sessão do Histórico. As áreas são o que passa pelas
+/// portas (verde entrando, laranja saindo) e a linha azul é a bateria.
+/// Só um sentido na janela (o mais comum): tudo para cima, sem sinal. Os dois ao mesmo tempo (carregando pela
+/// USB-C com a USB-A ligada): o que entra fica acima do zero e o que sai abaixo, e a linha da bateria é a
+/// líquida (acima do zero ganhando, abaixo perdendo).
 struct GraficoSinal<X: Plottable & Comparable>: View {
     let pontos: [PontoSinal<X>]
     let dominioX: ClosedRange<X>
     let rotuloX: String
     var rotuloEixoX: String? = nil
+    /// A linha da bateria. Na USB-A ela é só a saída ÷ 0,88 (estimada): não acrescenta nada e some.
+    var bateria = true
 
-    static var legenda: String { "Acima do zero entra, abaixo sai. A linha é a bateria (líquida)." }
+    static func temEntra(_ p: [PontoSinal<X>]) -> Bool { p.contains { $0.entra > 0.05 } }
+    static func temSai(_ p: [PontoSinal<X>]) -> Bool { p.contains { $0.sai < -0.05 } }
 
-    private var temEntra: Bool { pontos.contains { $0.entra > 0.05 } }
-    private var temSai: Bool { pontos.contains { $0.sai < -0.05 } }
-    /// Só as séries que aparecem (a legenda não mostra o que não está no gráfico).
+    /// O que o gráfico mostra, em uma frase (vai embaixo dele).
+    static func legenda(_ p: [PontoSinal<X>], bateria: Bool, porta: String) -> String {
+        let e = temEntra(p), s = temSai(p)
+        if e && s {
+            return "Acima do zero, o que entra pela USB-C; abaixo, o que sai \(porta)."
+                + (bateria ? " A linha é a bateria: acima do zero ganhando energia, abaixo perdendo." : "")
+        }
+        if s {
+            return "A área é o que sai \(porta)."
+                + (bateria ? " A linha é o que sai da bateria para isso (com as perdas da conversão)."
+                           : " A bateria nessa porta é estimada (÷ 0,88), então fica de fora.")
+        }
+        if e { return "A área é o que entra pela USB-C." + (bateria ? " A linha é o que fica na bateria." : "") }
+        return "Nada passando nesse trecho."
+    }
+
     private var escala: (dominio: [String], cores: [Color]) {
         var d: [String] = [], c: [Color] = []
-        if temEntra { d.append("Entrando"); c.append(VistaPortas.corEntra) }
-        if temSai { d.append("Saindo"); c.append(VistaPortas.corSai) }
-        d.append("Bateria"); c.append(VistaPortas.corBat)
+        if Self.temEntra(pontos) { d.append("Entrando"); c.append(VistaPortas.corEntra) }
+        if Self.temSai(pontos) { d.append("Saindo"); c.append(VistaPortas.corSai) }
+        if bateria { d.append("Bateria"); c.append(VistaPortas.corBat) }
         return (d, c)
     }
 
@@ -280,7 +307,10 @@ struct GraficoSinal<X: Plottable & Comparable>: View {
 
     private var grafico: some View {
         let e = escala
-        let entra = temEntra, sai = temSai
+        let entra = Self.temEntra(pontos), sai = Self.temSai(pontos), bat = bateria
+        // um sentido só: tudo para cima (a saída e a bateria perdendo viram positivas)
+        let f: Double = (sai && !entra) ? -1 : 1
+        let comSinal = entra && sai
         return Chart {
             ForEach(pontos) { p in
                 if entra {
@@ -290,18 +320,22 @@ struct GraficoSinal<X: Plottable & Comparable>: View {
                         .interpolationMethod(.monotone)
                 }
                 if sai {
-                    AreaMark(x: .value(rotuloX, p.x), y: .value("W", p.sai), stacking: .unstacked)
+                    AreaMark(x: .value(rotuloX, p.x), y: .value("W", p.sai * f), stacking: .unstacked)
                         .foregroundStyle(by: .value("Série", "Saindo"))
                         .opacity(0.35)
                         .interpolationMethod(.monotone)
                 }
-                LineMark(x: .value(rotuloX, p.x), y: .value("W", p.bat))
-                    .foregroundStyle(by: .value("Série", "Bateria"))
-                    .interpolationMethod(.monotone)
+                if bat {
+                    LineMark(x: .value(rotuloX, p.x), y: .value("W", p.bat * f))
+                        .foregroundStyle(by: .value("Série", "Bateria"))
+                        .interpolationMethod(.monotone)
+                }
             }
-            RuleMark(y: .value("W", 0))
-                .foregroundStyle(Color.secondary.opacity(0.6))
-                .lineStyle(StrokeStyle(lineWidth: 0.5))
+            if comSinal {
+                RuleMark(y: .value("W", 0))
+                    .foregroundStyle(Color.secondary.opacity(0.8))
+                    .lineStyle(StrokeStyle(lineWidth: 1))
+            }
         }
         .chartForegroundStyleScale(domain: e.dominio, range: e.cores)
         .chartXScale(domain: dominioX)
@@ -313,7 +347,7 @@ struct GraficoSinal<X: Plottable & Comparable>: View {
                 }
             }
         }
-        .chartYAxisLabel("W")
+        .chartYAxisLabel(comSinal ? "W  ↑ entra  ↓ sai" : "W")
         .chartPlotStyle { area in area.clipped() }      // a linha não passa da borda
     }
 }
@@ -486,6 +520,10 @@ struct GraficoPainelView: View {
             .pickerStyle(.segmented)
             // v9.5: as portas juntas (o gasto geral) ou uma só (o consumo daquele aparelho)
             let v = temUsbA ? vista : .usbC
+            let ps: [PontoSinal<Date>] = mostrar.map { a in
+                let x = v.valores(pBat: a.pBat, pC: a.pUsbc, pA: a.pUsbA)
+                return PontoSinal(id: a.id, x: a.t, bat: x.bat, entra: x.entra, sai: x.sai)
+            }
             if temUsbA && grafico == 0 {
                 Picker("Portas", selection: $vista) {
                     ForEach(VistaPortas.allCases) { Text($0.nome).tag($0) }
@@ -495,10 +533,7 @@ struct GraficoPainelView: View {
             if let f = faixa, mostrar.count >= 2 {
                 Group {
                     if grafico == 0 {
-                        GraficoSinal(pontos: mostrar.map { a in
-                            let x = v.valores(pBat: a.pBat, pC: a.pUsbc, pA: a.pUsbA)
-                            return PontoSinal(id: a.id, x: a.t, bat: x.bat, entra: x.entra, sai: x.sai)
-                        }, dominioX: f, rotuloX: "Hora")
+                        GraficoSinal(pontos: ps, dominioX: f, rotuloX: "Hora", bateria: v.mostraBateria)
                     } else {
                         Chart(mostrar) { a in
                             LineMark(x: .value("Hora", a.t), y: .value("%", a.soc))
@@ -533,7 +568,7 @@ struct GraficoPainelView: View {
             .pickerStyle(.segmented)
             .onChange(of: janelaMin) { _, _ in inercia?.cancel(); fimFixo = nil }
             if grafico == 0 {
-                Text(GraficoSinal<Date>.legenda)
+                Text(GraficoSinal.legenda(ps, bateria: v.mostraBateria, porta: v.pela))
                     .font(.caption2).foregroundStyle(.secondary)
             }
             if janelaMin > 0 {

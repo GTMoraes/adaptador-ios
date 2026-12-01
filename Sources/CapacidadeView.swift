@@ -47,7 +47,7 @@ struct CapacidadeView: View {
                         }
                     }
                     if let t = conv.tel {
-                        Linha(rotulo: "Agora", valor: "\(Fmt.v(t.vbat)) · \(Fmt.w(t.pBat)) · \(t.rotuloEstado.lowercased())")
+                        Linha(rotulo: "Agora", valor: "\(Fmt.v(t.vbat)) · \(Fmt.w(t.pBat)) · \(([t.rotuloEstado] + [t.rotuloEstado2].compactMap { $0 }).joined(separator: ", ").lowercased())")
                     }
                     if !x.pelaCarga {
                         Linha(rotulo: "Menor tensão com carga", valor: Fmt.v(x.menorVComCarga))

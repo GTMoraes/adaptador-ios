@@ -81,6 +81,10 @@ final class MotorAlertas {
         /// v9.4: o que já tinha saído por cada porta no começo (para dividir o total no fim)
         var eIniC = 0.0
         var eIniA = 0.0
+        /// v9.5: uma saída só vira aviso (começo, convite da Live Activity e fim) depois de entregar 0,3 Wh.
+        /// Um aparelho já cheio dá "carguinhas" de tempos em tempos (liga e desliga sozinho): não avisa.
+        var confirmada = false
+        var querInicio = false
         var ema: Double = 0
         var pico: Double = 0
         var amostras = 0
@@ -111,6 +115,9 @@ final class MotorAlertas {
     private struct SessaoPorta {
         let inicio: Date
         let eInicial: Double
+        /// v9.5: só avisa (começo e fim) depois de a porta entregar 0,3 Wh (as "carguinhas" ficam quietas)
+        var confirmada = false
+        var querInicio = false
         var ema = 0.0
         var pico = 0.0
         var amostras = 0
@@ -214,6 +221,14 @@ final class MotorAlertas {
 
         // 3. potência dentro da sessão
         if var s = sessao, firme == s.tipo {
+            // v9.5: a saída confirma com 0,3 Wh entregues; só então o aviso de começo (e o convite)
+            if s.tipo == .saindo, !s.confirmada, t.eSaida - s.eInicialC >= 0.3 {
+                s.confirmada = true
+                if s.querInicio {
+                    saida.append(Alerta(id: "inicio", titulo: "Alimentando um aparelho",
+                                        texto: "\(Fmt.w(t.pPortas)) saindo pela \(t.soUsbA ? "USB-A" : (t.usbaEmUso ? "USB-C e pela USB-A" : "USB-C")). Bateria em \(Fmt.pct(t.soc))."))
+                }
+            }
             if t.descarregando, t.ibat > 0.5, t.vbat > 5 { s.vMinCarga = min(s.vMinCarga, t.vbat) }
             let p = t.pPortas      // v9.4: com a USB-A
             s.amostras += 1
@@ -295,22 +310,13 @@ final class MotorAlertas {
             let outraAgora = (portas[p.outra] != nil && ativa(p.outra, t)) || (carregando && t.carregando)
             let sessaoAntiga = sessao.map { agora.timeIntervalSince($0.inicio) > 6 } ?? false
             if firmeAt, portas[p] == nil {
-                portas[p] = SessaoPorta(inicio: agora, eInicial: energia(p, t))
-                if outraAgora, sessaoAntiga, prefs.inicio {
-                    if carregando {
-                        saida.append(Alerta(id: "inicio-\(p.rawValue)", titulo: "Alimentando pela \(p.rawValue) enquanto carrega",
-                                            texto: "\(Fmt.w(potencia(p, t))) saindo pela \(p.rawValue). Na bateria ficam "
-                                                + "≈ \(Fmt.w(max(0, t.pBatLiq))). Bateria em \(Fmt.pct(t.soc))."))
-                    } else {
-                        saida.append(Alerta(id: "inicio-\(p.rawValue)", titulo: "Também alimentando pela \(p.rawValue)",
-                                            texto: "\(Fmt.w(potencia(p, t))) pela \(p.rawValue). As duas saídas somam "
-                                                + "\(Fmt.w(t.pPortas)). Bateria em \(Fmt.pct(t.soc))."))
-                    }
-                }
+                var nova = SessaoPorta(inicio: agora, eInicial: energia(p, t))
+                nova.querInicio = outraAgora && sessaoAntiga && prefs.inicio      // avisa quando confirmar
+                portas[p] = nova
             } else if !firmeAt, let s = portas[p] {
                 portas[p] = nil
                 let dur = agora.timeIntervalSince(s.inicio)
-                if outraAgora, prefs.parouSaida, dur >= 30 {
+                if outraAgora, prefs.parouSaida, s.confirmada, dur >= 30 {
                     let wh = max(0, energia(p, t) - s.eInicial)
                     let porque = s.avisouFim ? "O aparelho deve ter terminado de carregar"
                                              : "O aparelho foi tirado ou terminou de carregar"
@@ -321,6 +327,21 @@ final class MotorAlertas {
                 }
             }
             guard var s = portas[p] else { continue }
+            // confirma a porta (0,3 Wh): só então o aviso de começo
+            if !s.confirmada, energia(p, t) - s.eInicial >= 0.3 {
+                s.confirmada = true
+                if s.querInicio {
+                    if carregando {
+                        saida.append(Alerta(id: "inicio-\(p.rawValue)", titulo: "Alimentando pela \(p.rawValue) enquanto carrega",
+                                            texto: "\(Fmt.w(potencia(p, t))) saindo pela \(p.rawValue). Na bateria ficam "
+                                                + "≈ \(Fmt.w(max(0, t.pBatLiq))). Bateria em \(Fmt.pct(t.soc))."))
+                    } else {
+                        saida.append(Alerta(id: "inicio-\(p.rawValue)", titulo: "Também alimentando pela \(p.rawValue)",
+                                            texto: "\(Fmt.w(potencia(p, t))) pela \(p.rawValue). As duas saídas somam "
+                                                + "\(Fmt.w(t.pPortas)). Bateria em \(Fmt.pct(t.soc))."))
+                    }
+                }
+            }
             // média (~15 s) e pico desta porta
             let w = potencia(p, t)
             s.amostras += 1
@@ -329,7 +350,8 @@ final class MotorAlertas {
             let duas = portas[p.outra] != nil || carregando     // carregando: diz qual porta (a USB-A)
             let onde = duas ? " na \(p.rawValue)" : ""
             // queda: abaixo de 60% do pico por 30 s
-            if prefs.queda, !s.avisouQueda, s.pico >= p.picoQueda, s.ema < 0.6 * s.pico, s.pico - s.ema >= p.difQueda {
+            if prefs.queda, s.confirmada, !s.avisouQueda, s.pico >= p.picoQueda, s.ema < 0.6 * s.pico,
+               s.pico - s.ema >= p.difQueda {
                 s.sQueda += 1
                 if s.sQueda >= 30 {
                     s.avisouQueda = true
@@ -341,7 +363,8 @@ final class MotorAlertas {
                 s.sQueda = 0
             }
             // quase carregado: abaixo de 25% do pico (e do piso da porta) por 60 s
-            if prefs.fimDispositivo, !s.avisouFim, s.pico >= p.picoFim, s.ema < max(p.pisoFim, 0.25 * s.pico) {
+            if prefs.fimDispositivo, s.confirmada, !s.avisouFim, s.pico >= p.picoFim,
+               s.ema < max(p.pisoFim, 0.25 * s.pico) {
                 s.sFim += 1
                 if s.sFim >= 60 {
                     s.avisouFim = true
@@ -363,7 +386,7 @@ final class MotorAlertas {
         // fim da sessão anterior
         if let s = sessao, s.tipo != depois {
             let dur = agora.timeIntervalSince(s.inicio)
-            if s.tipo == .saindo, prefs.parouSaida, dur >= 30 {
+            if s.tipo == .saindo, prefs.parouSaida, s.confirmada, dur >= 30 {
                 let wh = max(0, t.eSaida - s.eInicialC)
                 // v9.4: por qual porta saiu
                 let whC = max(0, t.eSaiuC - s.eIniC), whA = max(0, t.eSaiuA - s.eIniA)
@@ -395,8 +418,7 @@ final class MotorAlertas {
             // "inicio" sai também para o convite da Live Activity; o Conversor decide qual dos dois mandar
             if prefs.inicio || prefs.convite, antes != nil {
                 if depois == .saindo {
-                    saida.append(Alerta(id: "inicio", titulo: "Alimentando um aparelho",
-                                        texto: "\(Fmt.w(t.pPortas)) saindo pela \(t.soUsbA ? "USB-A" : (t.usbaEmUso ? "USB-C e pela USB-A" : "USB-C")). Bateria em \(Fmt.pct(t.soc))."))
+                    sessao?.querInicio = true           // sai quando a saída confirmar (0,3 Wh): processa()
                 } else {
                     saida.append(Alerta(id: "inicio", titulo: "Carregando a bateria",
                                         texto: "\(Fmt.w(t.pUsbc)) entrando (\(Fmt.v(t.vsys))). Bateria em \(Fmt.pct(t.soc))."))

@@ -335,6 +335,10 @@ struct SessaoView: View {
                                                 : pts, em: faixa)
         // v9.5: as portas juntas ou uma só (só com a USB-A separada nos registros); na v9.4, somadas
         let v: VistaPortas = sessao.usbASeparada ? vista : .juntas
+        let ps: [PontoSinal<Double>] = visiveis.map { p in
+            let x = v.valores(pBat: p.bat, pC: p.c, pA: p.a)
+            return PontoSinal(id: p.id, x: p.minuto, bat: x.bat, entra: x.entra, sai: x.sai)
+        }
         return List {
             Section {
                 if sessao.usbASeparada {
@@ -343,11 +347,9 @@ struct SessaoView: View {
                     }
                     .pickerStyle(.segmented)
                 }
-                // acima do zero entra, abaixo sai; a linha é a bateria líquida (o mesmo gráfico do Painel)
-                GraficoSinal(pontos: visiveis.map { p in
-                    let x = v.valores(pBat: p.bat, pC: p.c, pA: p.a)
-                    return PontoSinal(id: p.id, x: p.minuto, bat: x.bat, entra: x.entra, sai: x.sai)
-                }, dominioX: faixa, rotuloX: "Minuto", rotuloEixoX: "minutos")
+                // o mesmo gráfico do Painel
+                GraficoSinal(pontos: ps, dominioX: faixa, rotuloX: "Minuto", rotuloEixoX: "minutos",
+                             bateria: v.mostraBateria)
                 .frame(height: 180)
                 .background(GeometryReader { geo in
                     Color.clear
@@ -379,7 +381,7 @@ struct SessaoView: View {
             } header: {
                 Text("Potência (média de cada registro)")
             } footer: {
-                Text(GraficoSinal<Double>.legenda)
+                Text(GraficoSinal.legenda(ps, bateria: v.mostraBateria, porta: v.pela))
             }
             Section("Resumo") {
                 Linha(rotulo: "Início", valor: sessao.inicio.map { $0.formatted(date: .abbreviated, time: .shortened) }

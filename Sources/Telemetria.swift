@@ -213,10 +213,17 @@ struct Telemetria: Equatable {
     /// o IP2366 continua dizendo "carregando" com 0 A: aí o certo é "Bateria cheia".
     var cheiaNoCarregador: Bool { estado == .carregando && cargaCompleta }
     var rotuloEstado: String {
-        if cheiaNoCarregador { return usbaEmUso ? "Bateria cheia · USB-A ligada" : "Bateria cheia" }
+        if cheiaNoCarregador { return "Bateria cheia" }
         if soUsbA { return "Alimentando pela USB-A" }
-        if carregando && usbaEmUso { return "Carregando · USB-A ligada" }
         return estado.rotulo
+    }
+    /// Segunda linha do estado (v9.5), em vez de emendar na primeira: a USB-A ligada junto com a carga
+    /// (ou com a bateria cheia no carregador), ou as duas portas saindo.
+    var rotuloEstado2: String? {
+        guard usbaEmUso else { return nil }
+        if carregando { return "USB-A ligada" }
+        if flags & 0x40 != 0 { return "pela USB-C e pela USB-A" }
+        return nil
     }
     var iconeEstado: String { cheiaNoCarregador ? "checkmark.circle.fill" : estado.icone }
     var corEstado: Color { cheiaNoCarregador ? .green : estado.cor }
@@ -453,6 +460,9 @@ enum VistaPortas: Int, CaseIterable, Identifiable {
     case juntas, usbC, usbA
     var id: Int { rawValue }
     var nome: String { ["Juntas", "USB-C", "USB-A"][rawValue] }
+    /// Na USB-A a parte da bateria é só a saída ÷ 0,88: a linha não acrescenta nada.
+    var mostraBateria: Bool { self != .usbA }
+    var pela: String { ["pelas portas", "pela USB-C", "pela USB-A"][rawValue] }
     static let corEntra = Color.green
     static let corSai = Color.orange
     static let corBat = Color.blue
