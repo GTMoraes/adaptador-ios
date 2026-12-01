@@ -135,11 +135,10 @@ final class Conversor: NSObject, ObservableObject {
     @Published var usarInternet: Bool = UserDefaults.standard.object(forKey: "usarInternet") as? Bool ?? true {
         didSet { UserDefaults.standard.set(usarInternet, forKey: "usarInternet"); avaliaRemoto() }
     }
-    @Published var mqttURL: String = UserDefaults.standard.string(forKey: "mqttURL") ?? "wss://mqtt.frx9.com" {
-        didSet { UserDefaults.standard.set(mqttURL, forKey: "mqttURL") }
-    }
-    @Published var mqttUsuario: String = UserDefaults.standard.string(forKey: "mqttUsuario") ?? "adaptador" {
-        didSet { UserDefaults.standard.set(mqttUsuario, forKey: "mqttUsuario") }
+    /// v9.2: o site do adaptador (o Worker); o app lê /estado e manda /cmd por https.
+    static let sitePadrao = "https://batt.frx9.com"
+    @Published var siteURL: String = UserDefaults.standard.string(forKey: "siteURL") ?? Conversor.sitePadrao {
+        didSet { UserDefaults.standard.set(siteURL, forKey: "siteURL") }
     }
     /// v9.1: para onde o adaptador manda (o Worker; http simples, assinado com a chave).
     static let enderecoAdaptadorPadrao = "http://batt.frx9.com/e"
@@ -292,6 +291,7 @@ final class Conversor: NSObject, ObservableObject {
         remoto.aoMudar = { [weak self] e in self?.remotoMudou(e) }
         remoto.aoReceberTel = { [weak self] d, vivo in self?.recebeuRemoto(d, aoVivo: vivo) }
         remoto.aoReceberStatus = { [weak self] j, vivo in self?.recebeuStatusRemoto(j, aoVivo: vivo) }
+        remoto.aoFalharComando = { [weak self] m in self?.erro = "Comando pela internet: \(m)." }
         let nc = NotificationCenter.default
         nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.emPrimeiroPlano = false; self?.avaliaRemoto() }
@@ -899,18 +899,16 @@ final class Conversor: NSObject, ObservableObject {
         if c != conexao { conexao = c }
     }
 
-    var temSenhaMQTT: Bool { Chaveiro.le("mqttSenha") != nil }
-
     /// Sem Bluetooth há 5 s, com o app aberto e a senha salva: entra pela internet.
     func avaliaRemoto() {
-        let quer = usarInternet && emPrimeiroPlano && !bleConectado && temSenhaMQTT
+        let quer = usarInternet && emPrimeiroPlano && !bleConectado
             && Date().timeIntervalSince(bleCaiuEm ?? .distantPast) > 5
         switch remoto.estado {
         case .desligado, .erro:
             if quer, Date().timeIntervalSince(remotoTentouEm ?? .distantPast) > 10,
-               let url = URL(string: mqttURL.trimmingCharacters(in: .whitespaces)) {
+               let url = URL(string: siteURL.trimmingCharacters(in: .whitespaces)), url.scheme == "https" || url.scheme == "http" {
                 remotoTentouEm = Date()
-                remoto.conecta(url: url, usuario: mqttUsuario, senha: Chaveiro.le("mqttSenha") ?? "")
+                remoto.conecta(site: url)
             }
         case .conectando, .conectado:
             if !quer { remoto.desconecta() }

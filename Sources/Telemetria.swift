@@ -80,8 +80,8 @@ struct Telemetria: Equatable {
                 return "HTTP \(tlsErro): o Cloudflare mandou para https (desligue \"Always Use HTTPS\"; veja o FASE2.md)"
             case 401: return "HTTP 401: a chave do adaptador não é a mesma do Worker (segredo CHAVE)"
             case 404: return "HTTP 404: endereço errado (termina em /e?)"
-            case 500: return "HTTP 500: falta o segredo CHAVE no Worker"
-            case 502: return "HTTP 502: o Worker não alcançou o MQTT"
+            case 500: return "HTTP 500: falta no Worker o segredo CHAVE ou a ligação DB (banco D1)"
+            case 502: return "HTTP 502: o banco D1 do Worker falhou"
             default: return "HTTP \(tlsErro)"
             }
         }
