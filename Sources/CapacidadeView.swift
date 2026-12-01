@@ -55,7 +55,7 @@ struct CapacidadeView: View {
                     if x.peloHistorico {
                         let perto = conv.conexao == .conectado
                         Label(perto
-                              ? "Somado pelos registros do ESP32, a cada minuto. Pode se afastar com o iPhone."
+                              ? "Somado pelos registros do ESP32. Pode se afastar com o iPhone."
                               : "Sem conexão. O ESP32 continua gravando; o resultado chega quando ele e o iPhone se encontrarem.",
                               systemImage: perto ? "internaldrive" : "antenna.radiowaves.left.and.right.slash")
                             .font(.caption)
@@ -145,7 +145,7 @@ struct CapacidadeView: View {
             Pela carga: com a bateria vazia (o conversor desligou a saída), toque em Começar e ligue o carregador \
             até completar. Vale pelos mAh; os Wh que entram incluem as perdas de carregar.
             O app percebe sozinho qual dos dois é e guarda o resultado quando acaba.
-            Com o ESP32 v6 ou mais novo, o iPhone pode ir embora: o ESP32 grava cada minuto e o app soma quando você voltar. \
+            Com o ESP32 v6 ou mais novo, o iPhone pode ir embora: o ESP32 grava tudo e o app soma quando você voltar. \
             Esqueceu de começar? Abra a descarga no Histórico e toque em "Guardar como teste de capacidade".
             """)
         }

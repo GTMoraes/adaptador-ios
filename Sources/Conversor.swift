@@ -370,6 +370,12 @@ final class Conversor: NSObject, ObservableObject {
         }
     }
 
+    /// v9.3: um registro do histórico a cada N segundos (5–60; o ESP32 guarda na memória dele).
+    func definirRegistro(_ segundos: Int) {
+        guard (5...60).contains(segundos) else { return }
+        if !escreve(Data([0x4B, UInt8(segundos)])) { erro = "Sem conexão com o conversor." }
+    }
+
     /// Intervalo da checagem do ESP32 pelo relógio, em minutos (ESP32 v6).
     func definirIntervalo(_ minutos: Int) {
         guard (1...60).contains(minutos) else { return }

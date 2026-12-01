@@ -23,6 +23,7 @@ struct AjustesView: View {
                 liveActivity
                 telinhaESP32
                 checagem
+                registro
                 gravacao
                 atualizacaoESP32
                 sobre
@@ -189,6 +190,29 @@ struct AjustesView: View {
         case 2: return "Gráfico"
         case 3: return "Alternando"
         default: return ""
+        }
+    }
+
+    /// v9.3: de quantos em quantos segundos o ESP32 grava um registro do histórico.
+    private var registro: some View {
+        Section {
+            Picker("Um registro a cada", selection: Binding(
+                get: { conv.tel?.registroS ?? 10 },
+                set: { conv.definirRegistro($0) })) {
+                Text("10 s").tag(10)
+                Text("15 s").tag(15)
+                Text("30 s").tag(30)
+                Text("60 s").tag(60)
+            }
+            .disabled(conv.tel?.registroS == nil)
+        } header: {
+            Text("Histórico do ESP32")
+        } footer: {
+            Text(conv.tel?.registroS == nil
+                 ? "Precisa do ESP32 v9.3 (atualize por Wi-Fi). Até lá, um registro por minuto."
+                 : "Cabem 3.840 registros no ESP32 (os mais antigos saem). Parado não grava, então conta só o "
+                   + "tempo carregando ou alimentando: a cada 10 s, ~10,7 h de uso; 15 s, ~16 h; 30 s, ~32 h; "
+                   + "60 s, ~64 h. O iPhone guarda tudo o que já baixou.")
         }
     }
 

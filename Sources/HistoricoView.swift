@@ -14,8 +14,8 @@ struct HistoricoView: View {
                 if hist.perfisVistos.count > 1 || hist.filtroPerfil != nil { secaoFiltro }
                 if hist.dias.isEmpty && hist.semData.isEmpty {
                     Section {
-                        Text("Ainda não há histórico. Com o ESP32 v6, cada minuto de carga ou descarga fica gravado "
-                             + "nele e chega aqui sozinho quando o celular estiver perto.")
+                        Text("Ainda não há histórico. Com o ESP32 v6, cada carga ou descarga fica gravada "
+                             + "nele e chega aqui sozinha quando o celular estiver perto.")
                             .foregroundStyle(.secondary)
                     }
                 } else {
@@ -50,7 +50,7 @@ struct HistoricoView: View {
                 }
             }
         } footer: {
-            Text("Desde o ESP32 v9, cada minuto guarda qual bateria estava em uso. Os registros de antes "
+            Text("Desde o ESP32 v9, cada registro guarda qual bateria estava em uso. Os registros de antes "
                  + "aparecem como \"bateria não registrada\".")
         }
     }
@@ -301,16 +301,19 @@ struct SessaoView: View {
         let comZoom = zoom > 0 && Double(zoom) < total
         let ini = comZoom ? min(max(0, inicioZoom), total - Double(zoom)) : 0
         let faixa = comZoom ? ini...(ini + Double(zoom)) : 0...total
-        let visiveis = comZoom ? pts.filter { $0.minuto >= ini - 1 && $0.minuto <= ini + Double(zoom) + 1 } : pts
+        let visiveis = SessaoView.reduz(comZoom ? pts.filter { $0.minuto >= ini - 1 && $0.minuto <= ini + Double(zoom) + 1 }
+                                                : pts, em: faixa)
         List {
             Section {
                 Chart {
-                    ForEach(visiveis, id: \.minuto) { p in
+                    ForEach(visiveis, id: \.id) { p in
                         LineMark(x: .value("Minuto", p.minuto), y: .value("W", p.watts))
                             .foregroundStyle(sessao.carga ? Color.green : Color.orange)
+                            .interpolationMethod(.monotone)
                     }
                 }
                 .chartXScale(domain: faixa)
+                .chartPlotStyle { area in area.clipped() }
                 .chartXAxisLabel("minutos")
                 .chartYAxisLabel("W")
                 .frame(height: 180)
@@ -342,7 +345,7 @@ struct SessaoView: View {
                     .onChange(of: zoom) { _, _ in inicioZoom = 0 }
                 }
             } header: {
-                Text("Potência na bateria (média de cada minuto)")
+                Text("Potência na bateria (média de cada registro)")
             }
             Section("Resumo") {
                 Linha(rotulo: "Início", valor: sessao.inicio.map { $0.formatted(date: .abbreviated, time: .shortened) }
@@ -430,15 +433,49 @@ struct SessaoView: View {
     }
 
     private struct Ponto {
+        var id = 0
         let minuto: Double
         let watts: Double
     }
 
+    /// Um ponto no meio de cada registro (a média dele). Pausa no meio da sessão (o ESP32 não grava
+    /// parado) desce a zero em vez de virar uma reta entre os dois lados.
     private var pontos: [Ponto] {
         guard let t0 = sessao.registros.first?.inicioT else { return [] }
-        return sessao.registros.map { r in
-            Ponto(minuto: Double(Int(r.t) - Int(t0)) / 60, watts: r.potenciaMedia)
+        func m(_ s: UInt32) -> Double { Double(Int(s) - Int(t0)) / 60 }
+        var saida: [Ponto] = []
+        var anterior: Registro?
+        for r in sessao.registros {
+            if let u = anterior, r.inicioT > u.t + 5 {
+                saida.append(Ponto(minuto: m(u.t + 1), watts: 0))
+                saida.append(Ponto(minuto: m(r.inicioT - 1), watts: 0))
+            }
+            saida.append(Ponto(minuto: (m(r.inicioT) + m(r.t)) / 2, watts: r.potenciaMedia))
+            anterior = r
         }
+        for i in saida.indices { saida[i].id = i }
+        return saida
+    }
+
+    /// No máximo 400 pontos no gráfico (média por fatia de tempo): uma sessão longa com um registro
+    /// a cada 10 s tem milhares, e o Swift Charts trava desenhando todos.
+    private static func reduz(_ pts: [Ponto], em f: ClosedRange<Double>) -> [Ponto] {
+        let maximo = 400
+        guard pts.count > maximo else { return pts }
+        let fatia = max(1e-9, (f.upperBound - f.lowerBound) / Double(maximo))
+        var saida: [Ponto] = []
+        var chave = Int.min, n = 0.0, soma = 0.0, mSoma = 0.0
+        func fecha() {
+            if n > 0 { saida.append(Ponto(id: saida.count, minuto: mSoma / n, watts: soma / n)) }
+            n = 0; soma = 0; mSoma = 0
+        }
+        for p in pts {
+            let k = Int(floor((p.minuto - f.lowerBound) / fatia))
+            if k != chave { fecha(); chave = k }
+            n += 1; soma += p.watts; mSoma += p.minuto
+        }
+        fecha()
+        return saida
     }
 
     private var eficiencia: Double? {

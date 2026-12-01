@@ -72,6 +72,8 @@ struct Telemetria: Equatable {
     /// v9.1: 2 = manda ao Worker por http assinado (tlsErro passa a ser o último código HTTP).
     var mqttVia = 0
     var envioHttp: Bool { mqttVia == 2 }
+    /// v9.3: segundos entre os registros do histórico (byte 103; nil = firmware antigo, 1 por minuto).
+    var registroS: Int? = nil
     var tlsDiagnostico: String? {
         if envioHttp {
             switch tlsErro {
@@ -337,10 +339,16 @@ struct Telemetria: Equatable {
         }
         if b.count >= 107 {
             t.tlsErro = u16(101)
-            t.mbedErro = u16(103)
             t.heapLivreKb = Int(b[105])
             t.mqttViaLocal = b[106] == 1
             t.mqttVia = Int(b[106])
+            if t.mqttVia == 2 {
+                // v9.3: com o envio por http o código do mbedTLS não existe mais; o byte 103 é o intervalo
+                let rs = Int(b[103])
+                t.registroS = (5...60).contains(rs) ? rs : nil
+            } else {
+                t.mbedErro = u16(103)
+            }
         }
         return t
     }

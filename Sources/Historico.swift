@@ -156,6 +156,8 @@ final class Historico: ObservableObject {
     private var relogioStatus: (s: UInt32, em: Date)?
 
     private var brutos: [UInt32: Data] = [:]
+    /// Registros já lidos (o reconstruir roda a cada registro novo; com 1 a cada 10 s, não relê tudo).
+    private var cacheParse: [UInt32: Registro] = [:]
     private var ancoras: [Ancora] = [] { didSet { ancorasPorSeg = nil } }
     /// Âncoras separadas por segmento e em ordem (data() é chamada para cada registro: não refaz a cada vez).
     private var ancorasPorSeg: [UInt16: [Ancora]]?
@@ -357,12 +359,15 @@ final class Historico: ObservableObject {
         guard let primeira = a.first, let ultima = a.last else { return nil }
         if s <= primeira.s { return primeira.data.addingTimeInterval(-Double(primeira.s - s)) }
         if s >= ultima.s { return ultima.data.addingTimeInterval(Double(s - ultima.s)) }
-        for i in 1..<a.count where s <= a[i].s {
-            let p = a[i - 1], q = a[i]
-            let frac = Double(s - p.s) / Double(max(1, q.s - p.s))
-            return p.data.addingTimeInterval(frac * q.data.timeIntervalSince(p.data))
+        // a primeira âncora com s >= o pedido (busca binária: é chamada várias vezes por registro)
+        var lo = 1, hi = a.count - 1
+        while lo < hi {
+            let m = (lo + hi) / 2
+            if a[m].s < s { lo = m + 1 } else { hi = m }
         }
-        return nil
+        let p = a[lo - 1], q = a[lo]
+        let frac = Double(s - p.s) / Double(max(1, q.s - p.s))
+        return p.data.addingTimeInterval(frac * q.data.timeIntervalSince(p.data))
     }
 
     /// Você diz quando uma carga sem data começou: o segmento inteiro dela ganha data.
@@ -386,7 +391,14 @@ final class Historico: ObservableObject {
 
     private func reconstruir() {
         let regs = brutos.keys.sorted().compactMap { k -> Registro? in
-            guard var r = Registro.parse([UInt8](brutos[k]!), at: 0) else { return nil }
+            var r: Registro
+            if let c = cacheParse[k] {
+                r = c
+            } else {
+                guard let p = Registro.parse([UInt8](brutos[k]!), at: 0) else { return nil }
+                cacheParse[k] = p
+                r = p
+            }
             if let m = perfilManual[r.seq] { r.perfil = m }
             return r
         }
@@ -411,8 +423,11 @@ final class Historico: ObservableObject {
         }
         fecha()
         perfisVistos = Array(Set(regs.map(\.perfil))).sorted()
+        // o gráfico do Painel mostra no máximo 24 h: só os registros das últimas 48 h
+        let corteGrafico = Date().addingTimeInterval(-48 * 3600)
         segmentosGrafico = regs.compactMap { r -> SegGrafico? in
-            guard !r.fantasma, let fim = data(seg: r.seg, s: r.t), let ini = data(seg: r.seg, s: r.inicioT) else { return nil }
+            guard !r.fantasma, let fim = data(seg: r.seg, s: r.t), fim >= corteGrafico,
+                  let ini = data(seg: r.seg, s: r.inicioT) else { return nil }
             let dur = max(1, Double(r.dur))
             return SegGrafico(ini: ini, fim: fim,
                               pb: Double(max(r.eBatSai, r.eBatEntra)) * 3.6 / dur,

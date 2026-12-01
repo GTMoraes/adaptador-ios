@@ -265,14 +265,16 @@ final class GraficoPainel: ObservableObject {
         var saida: [(t: Date, pb: Double, pc: Double, soc: Double)] = []
         saida.reserveCapacity(2000)
 
-        // 1) onde os pacotes ao vivo faltam: os registros de 1 minuto do ESP32 (zeros quando parado)
+        // 1) onde os pacotes ao vivo faltam: os registros do ESP32 (zeros quando parado)
         var buracos: [(Date, Date)] = [(corte, vivos.first?.t ?? agora)]
         for i in vivos.indices.dropFirst() where vivos[i].t.timeIntervalSince(vivos[i - 1].t) > 30 {
             buracos.append((vivos[i - 1].t, vivos[i].t))
         }
         let segs = Historico.shared.segmentosGrafico
         let socBase = vivos.first?.soc ?? 0
-        var j = segs.firstIndex { $0.fim > corte } ?? segs.count
+        // o primeiro registro que acaba depois do corte (busca binária: são milhares com 1 a cada 10 s)
+        var j = 0, hi = segs.count
+        while j < hi { let m = (j + hi) / 2; if segs[m].fim > corte { hi = m } else { j = m + 1 } }
         for (a, b) in buracos where b.timeIntervalSince(a) > 5 {
             var anterior = a
             var soc = socBase
@@ -282,16 +284,19 @@ final class GraficoPainel: ObservableObject {
                 let x = segs[k]
                 if let s = x.soc { soc = s }
                 let ini = max(x.ini, a), fim = min(x.fim, b)
-                if ini.timeIntervalSince(anterior) > 90 {
+                // o ESP32 não grava parado: registros seguidos se encostam; um vão é pausa (desce a zero)
+                if ini.timeIntervalSince(anterior) > 5 {
                     saida.append((anterior.addingTimeInterval(1), 0, 0, soc))
                     saida.append((ini.addingTimeInterval(-1), 0, 0, soc))
                 }
-                saida.append((ini, x.pb, x.pc, soc))
-                saida.append((fim, x.pb, x.pc, soc))
+                // um ponto no meio do registro (a média dele): a linha passa suave de um registro ao outro,
+                // em vez de degraus
+                saida.append((ini.addingTimeInterval(fim.timeIntervalSince(ini) / 2), x.pb, x.pc, soc))
                 anterior = fim
                 k += 1
             }
-            if b.timeIntervalSince(anterior) > 90 {
+            // até o agora sem pacote ao vivo: o registro em andamento ainda não chegou (até 60 s)
+            if b.timeIntervalSince(anterior) > (b == agora ? 65 : 5) {
                 saida.append((anterior.addingTimeInterval(1), 0, 0, soc))
                 saida.append((b.addingTimeInterval(-1), 0, 0, soc))
             }
@@ -383,20 +388,25 @@ struct GraficoPainelView: View {
                         Chart(mostrar) { a in
                             LineMark(x: .value("Hora", a.t), y: .value("W", a.pBat))
                                 .foregroundStyle(by: .value("Série", "Bateria"))
+                                .interpolationMethod(.monotone)
                             LineMark(x: .value("Hora", a.t), y: .value("W", a.pUsbc))
                                 .foregroundStyle(by: .value("Série", "USB-C"))
+                                .interpolationMethod(.monotone)
                         }
                         .chartForegroundStyleScale(["Bateria": Color.orange, "USB-C": Color.cyan])
                         .chartYAxisLabel("W")
                         .chartXScale(domain: f)
+                        .chartPlotStyle { area in area.clipped() }      // a linha não passa da borda
                     } else {
                         Chart(mostrar) { a in
                             LineMark(x: .value("Hora", a.t), y: .value("%", a.soc))
                                 .foregroundStyle(Color.green)
+                                .interpolationMethod(.monotone)
                         }
                         .chartYScale(domain: 0...100)
                         .chartYAxisLabel("%")
                         .chartXScale(domain: f)
+                        .chartPlotStyle { area in area.clipped() }
                     }
                 }
                 .frame(height: 180)
