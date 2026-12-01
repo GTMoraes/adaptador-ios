@@ -215,9 +215,10 @@ struct PainelView: View {
 }
 
 // MARK: - Gráfico do Painel (v9.3)
-// Os pontos são montados fora da tela, no máximo a cada 2 s (antes: a cada pacote, 24 h inteiras, e o app
-// travava). Resolução por idade: últimos 15 min a cada segundo, até 1 h a cada 10 s, o resto pelos registros
-// de 1 minuto do ESP32. O gráfico só redesenha quando os pontos mudam.
+// Os pontos (últimas 24 h) são montados fora da tela, no máximo a cada 2 s: os pacotes ao vivo um a um e, onde
+// faltam, os registros de 1 minuto do ESP32. O gráfico desenha SÓ a janela visível (no máximo ~600 pontos) e
+// anda com o dedo. A rolagem do próprio Swift Charts (chartScrollableAxes) desenhava as 24 h inteiras na escala
+// do zoom: com 5 min na tela, uma faixa de ~290 telas de largura, e o app travava ao conectar.
 
 struct PontoG: Identifiable {
     let id: Int
@@ -296,24 +297,8 @@ final class GraficoPainel: ObservableObject {
             }
         }
 
-        // 2) os pacotes ao vivo: os dos últimos 15 min um a um; os mais velhos, média de cada 10 s
-        let recente = agora.addingTimeInterval(-15 * 60)
-        var chave = Int.min, n = 0.0, t0 = agora, sb = 0.0, sc = 0.0, ss = 0.0
-        func fecha() {
-            if n > 0 { saida.append((t0, sb / n, sc / n, ss / n)) }
-            n = 0; sb = 0; sc = 0; ss = 0
-        }
-        for a in vivos {
-            if a.t >= recente {
-                fecha()
-                saida.append((a.t, a.pBat, a.pUsbc, a.soc))
-                continue
-            }
-            let c = Int(a.t.timeIntervalSince1970 / 10)
-            if c != chave { fecha(); chave = c; t0 = a.t }
-            n += 1; sb += a.pBat; sc += a.pUsbc; ss += a.soc
-        }
-        fecha()
+        // 2) os pacotes ao vivo, um a um (o app guarda a última hora)
+        for a in vivos { saida.append((a.t, a.pBat, a.pUsbc, a.soc)) }
 
         saida.sort { $0.t < $1.t }
         pts = saida.enumerated().map { PontoG(id: $0.offset, t: $0.element.t, pBat: $0.element.pb,
@@ -323,10 +308,12 @@ final class GraficoPainel: ObservableObject {
 
 struct GraficoPainelView: View {
     @ObservedObject var g: GraficoPainel
-    @State private var janelaMin = 5          // 0 = esta sessão
-    @State private var posX = Date().addingTimeInterval(-300)
-    @State private var fimVisto = Date()
-    @State private var grafico = 0            // 0 potência, 1 carga (%)
+    @State private var janelaMin = 5           // 0 = esta sessão
+    @State private var fimFixo: Date?          // fim da janela escolhido com o dedo; nil = acompanha o agora
+    @State private var fimNoArraste: Date?
+    @State private var grafico = 0             // 0 potência, 1 carga (%)
+    @State private var largura: CGFloat = 330  // largura do gráfico: o dedo e a linha andam juntos
+    @State private var inercia: Task<Void, Never>?
 
     /// "Esta sessão": do fim para trás, o trecho com potência passando (pausas de até 3 min não cortam).
     /// Sem nada passando agora, a última sessão.
@@ -339,54 +326,91 @@ struct GraficoPainelView: View {
             inicio = p.t
             visto = p.t
         }
-        let agora = Date()
-        let fim = agora.timeIntervalSince(ultimo.t) < 180 ? agora : ultimo.t.addingTimeInterval(60)
+        let fim = (pts.last?.t ?? ultimo.t).timeIntervalSince(ultimo.t) < 180 ? (pts.last?.t ?? ultimo.t)
+                                                                             : ultimo.t.addingTimeInterval(60)
         return inicio.addingTimeInterval(-30)...max(fim, inicio.addingTimeInterval(60))
+    }
+
+    /// Os pontos da faixa (mais um de cada lado, para a linha chegar à borda), no máximo ~600 (média por fatia).
+    static func reduz(_ pts: [PontoG], em f: ClosedRange<Date>) -> [PontoG] {
+        guard !pts.isEmpty else { return [] }
+        var lo = 0, hi = pts.count
+        while lo < hi { let m = (lo + hi) / 2; if pts[m].t < f.lowerBound { lo = m + 1 } else { hi = m } }
+        let ini = max(0, lo - 1)
+        var fim = lo
+        while fim < pts.count && pts[fim].t <= f.upperBound { fim += 1 }
+        let dentro = Array(pts[ini..<min(pts.count, fim + 1)])
+        let maximo = 400
+        guard dentro.count > maximo else { return dentro }
+        let fatia = f.upperBound.timeIntervalSince(f.lowerBound) / Double(maximo)
+        var saida: [PontoG] = []
+        var chave = Int.min, n = 0.0, t0 = dentro[0].t, b = 0.0, c = 0.0, s = 0.0
+        func fecha() {
+            if n > 0 { saida.append(PontoG(id: saida.count, t: t0, pBat: b / n, pUsbc: c / n, soc: s / n)) }
+            n = 0; b = 0; c = 0; s = 0
+        }
+        for p in dentro {
+            let k = Int(floor(p.t.timeIntervalSince(f.lowerBound) / fatia))
+            if k != chave { fecha(); chave = k; t0 = p.t }
+            n += 1; b += p.pBat; c += p.pUsbc; s += p.soc
+        }
+        fecha()
+        return saida
     }
 
     var body: some View {
         let pts = g.pts
-        let agora = Date()
+        let ultimo = pts.last?.t ?? Date()
         let janela = Double(janelaMin) * 60
-        let primeiro = min(pts.first?.t ?? agora, agora.addingTimeInterval(-janela))
-        let fimDados = max(pts.last?.t ?? agora, primeiro.addingTimeInterval(janela))
-        let sessao = janelaMin == 0 ? trechoDaSessao(pts) : nil
-        let dominio = sessao ?? (primeiro...fimDados)
-        let mostrar = sessao.map { s in pts.filter { s.contains($0.t) } } ?? pts
+        let menorFim = min(ultimo, (pts.first?.t ?? ultimo).addingTimeInterval(janela))
+        let faixa: ClosedRange<Date>?
+        if janelaMin == 0 {
+            faixa = trechoDaSessao(pts)
+        } else {
+            let fim = min(max(fimFixo ?? ultimo, menorFim), ultimo)
+            faixa = fim.addingTimeInterval(-janela)...fim
+        }
+        let mostrar = faixa.map { Self.reduz(pts, em: $0) } ?? []
         return Cartao(titulo: "Histórico", icone: "chart.xyaxis.line") {
             Picker("Gráfico", selection: $grafico) {
                 Text("Potência").tag(0)
                 Text("Carga").tag(1)
             }
             .pickerStyle(.segmented)
-            if janelaMin == 0 && sessao == nil {
-                Text("Nenhuma carga ou descarga nas últimas 24 h.").font(.callout).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 160)
-            } else if mostrar.count < 2 {
-                Text("Juntando dados…").font(.callout).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 160)
-            } else if grafico == 0 {
-                Chart(mostrar) { a in
-                    LineMark(x: .value("Hora", a.t), y: .value("W", a.pBat))
-                        .foregroundStyle(by: .value("Série", "Bateria"))
-                    LineMark(x: .value("Hora", a.t), y: .value("W", a.pUsbc))
-                        .foregroundStyle(by: .value("Série", "USB-C"))
+            if let f = faixa, mostrar.count >= 2 {
+                Group {
+                    if grafico == 0 {
+                        Chart(mostrar) { a in
+                            LineMark(x: .value("Hora", a.t), y: .value("W", a.pBat))
+                                .foregroundStyle(by: .value("Série", "Bateria"))
+                            LineMark(x: .value("Hora", a.t), y: .value("W", a.pUsbc))
+                                .foregroundStyle(by: .value("Série", "USB-C"))
+                        }
+                        .chartForegroundStyleScale(["Bateria": Color.orange, "USB-C": Color.cyan])
+                        .chartYAxisLabel("W")
+                        .chartXScale(domain: f)
+                    } else {
+                        Chart(mostrar) { a in
+                            LineMark(x: .value("Hora", a.t), y: .value("%", a.soc))
+                                .foregroundStyle(Color.green)
+                        }
+                        .chartYScale(domain: 0...100)
+                        .chartYAxisLabel("%")
+                        .chartXScale(domain: f)
+                    }
                 }
-                .chartForegroundStyleScale(["Bateria": Color.orange, "USB-C": Color.cyan])
-                .chartYAxisLabel("W")
-                .chartXScale(domain: dominio)
-                .modifier(Rolagem(ativa: janelaMin > 0, janela: janela, posicao: $posX))
                 .frame(height: 180)
+                .background(GeometryReader { geo in
+                    Color.clear
+                        .onAppear { largura = max(100, geo.size.width) }
+                        .onChange(of: geo.size.width) { _, w in largura = max(100, w) }
+                })
+                .contentShape(Rectangle())
+                .simultaneousGesture(arraste(janela: janela, ultimo: ultimo, menorFim: menorFim))
             } else {
-                Chart(mostrar) { a in
-                    LineMark(x: .value("Hora", a.t), y: .value("%", a.soc))
-                        .foregroundStyle(Color.green)
-                }
-                .chartYScale(domain: 0...100)
-                .chartYAxisLabel("%")
-                .chartXScale(domain: dominio)
-                .modifier(Rolagem(ativa: janelaMin > 0, janela: janela, posicao: $posX))
-                .frame(height: 180)
+                Text(janelaMin == 0 ? "Nenhuma carga ou descarga nas últimas 24 h." : "Juntando dados…")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 160)
             }
             Picker("Janela", selection: $janelaMin) {
                 Text("5 min").tag(5)
@@ -395,41 +419,58 @@ struct GraficoPainelView: View {
                 Text("Sessão").tag(0)
             }
             .pickerStyle(.segmented)
-            .onChange(of: janelaMin) { _, j in
-                let fim = g.pts.last?.t ?? Date()
-                posX = fim.addingTimeInterval(-Double(j) * 60)
-                fimVisto = fim
-            }
-            .onChange(of: g.pts.last?.t) { _, novo in
-                // acompanhando o fim (a borda direita perto do último ponto): segue junto
-                guard janelaMin > 0, let novo else { return }
-                if posX.addingTimeInterval(janela) >= fimVisto.addingTimeInterval(-15) {
-                    posX = novo.addingTimeInterval(-janela)
-                }
-                fimVisto = novo
-            }
+            .onChange(of: janelaMin) { _, _ in inercia?.cancel(); fimFixo = nil }
             if janelaMin > 0 {
-                Text("Arraste o gráfico para o lado para ver as últimas 24 h.")
-                    .font(.caption2).foregroundStyle(.secondary)
+                HStack {
+                    if let f = faixa, fimFixo != nil {
+                        Text(f.lowerBound.formatted(date: .omitted, time: .shortened) + " – "
+                             + f.upperBound.formatted(date: .omitted, time: .shortened))
+                            .font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Voltar ao agora") { inercia?.cancel(); fimFixo = nil }.font(.caption.weight(.semibold))
+                    } else {
+                        Text("Arraste o gráfico para o lado para ver as últimas 24 h.")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
             }
         }
     }
-}
 
-/// Gráfico que rola para o lado (janela de `janela` segundos), ou fixo (a sessão inteira).
-struct Rolagem: ViewModifier {
-    let ativa: Bool
-    let janela: Double
-    @Binding var posicao: Date
+    /// Arrastar para a direita volta no tempo, seguindo o dedo; soltando com velocidade, continua e vai
+    /// freando (como uma lista). Chegando ao fim, volta a acompanhar o agora.
+    private func arraste(janela: Double, ultimo: Date, menorFim: Date) -> some Gesture {
+        DragGesture(minimumDistance: 10)
+            .onChanged { v in
+                guard janelaMin > 0, abs(v.translation.width) > abs(v.translation.height) else { return }
+                inercia?.cancel()
+                let base = fimNoArraste ?? (fimFixo ?? ultimo)
+                if fimNoArraste == nil { fimNoArraste = base }
+                move(para: base.addingTimeInterval(-Double(v.translation.width / largura) * janela),
+                     ultimo: ultimo, menorFim: menorFim)
+            }
+            .onEnded { v in
+                defer { fimNoArraste = nil }
+                guard janelaMin > 0, let base = fimNoArraste else { return }
+                let solto = base.addingTimeInterval(-Double(v.translation.width / largura) * janela)
+                let sobra = -Double((v.predictedEndTranslation.width - v.translation.width) / largura) * janela
+                guard abs(sobra) > janela * 0.02 else { return }
+                inercia?.cancel()
+                inercia = Task { @MainActor in
+                    let passos = 30                                  // ~0,5 s a 60 quadros por segundo
+                    for i in 1...passos {
+                        try? await Task.sleep(for: .milliseconds(16))
+                        if Task.isCancelled { return }
+                        let x = Double(i) / Double(passos)
+                        let suave = 1 - pow(1 - x, 3)                // freia no fim
+                        move(para: solto.addingTimeInterval(sobra * suave), ultimo: ultimo, menorFim: menorFim)
+                    }
+                }
+            }
+    }
 
-    func body(content: Content) -> some View {
-        if ativa {
-            content
-                .chartScrollableAxes(.horizontal)
-                .chartXVisibleDomain(length: janela)
-                .chartScrollPosition(x: $posicao)
-        } else {
-            content
-        }
+    private func move(para novo: Date, ultimo: Date, menorFim: Date) {
+        let preso = min(max(novo, menorFim), ultimo)
+        fimFixo = ultimo.timeIntervalSince(preso) < 3 ? nil : preso
     }
 }

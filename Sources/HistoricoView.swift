@@ -286,6 +286,9 @@ struct SessaoView: View {
     @State private var guardado = false
     @State private var repetido: ResultadoCapacidade?
     @State private var zoom = 0                // minutos visíveis; 0 = a sessão inteira
+    @State private var inicioZoom = 0.0        // minuto onde a janela começa (com o dedo)
+    @State private var inicioNoArraste: Double?
+    @State private var largura: CGFloat = 330
 
     init(sessao: Sessao) { inicial = sessao }
 
@@ -295,19 +298,39 @@ struct SessaoView: View {
     var body: some View {
         let pts = pontos
         let total = max(1, pts.last?.minuto ?? 1)
+        let comZoom = zoom > 0 && Double(zoom) < total
+        let ini = comZoom ? min(max(0, inicioZoom), total - Double(zoom)) : 0
+        let faixa = comZoom ? ini...(ini + Double(zoom)) : 0...total
+        let visiveis = comZoom ? pts.filter { $0.minuto >= ini - 1 && $0.minuto <= ini + Double(zoom) + 1 } : pts
         List {
             Section {
                 Chart {
-                    ForEach(pts, id: \.minuto) { p in
+                    ForEach(visiveis, id: \.minuto) { p in
                         LineMark(x: .value("Minuto", p.minuto), y: .value("W", p.watts))
                             .foregroundStyle(sessao.carga ? Color.green : Color.orange)
                     }
                 }
-                .chartXScale(domain: 0...total)
+                .chartXScale(domain: faixa)
                 .chartXAxisLabel("minutos")
                 .chartYAxisLabel("W")
-                .modifier(RolagemMinutos(ativa: zoom > 0 && Double(zoom) < total, janela: Double(zoom)))
                 .frame(height: 180)
+                .background(GeometryReader { geo in
+                    Color.clear
+                        .onAppear { largura = max(100, geo.size.width) }
+                        .onChange(of: geo.size.width) { _, w in largura = max(100, w) }
+                })
+                .contentShape(Rectangle())
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 10)
+                        .onChanged { v in
+                            guard comZoom, abs(v.translation.width) > abs(v.translation.height) else { return }
+                            let base = inicioNoArraste ?? ini
+                            if inicioNoArraste == nil { inicioNoArraste = base }
+                            let novo = base - Double(v.translation.width / largura) * Double(zoom)
+                            inicioZoom = min(max(0, novo), total - Double(zoom))
+                        }
+                        .onEnded { _ in inicioNoArraste = nil }
+                )
                 if total > 5 {
                     Picker("Zoom", selection: $zoom) {
                         Text("5 min").tag(5)
@@ -316,6 +339,7 @@ struct SessaoView: View {
                         Text("Sessão").tag(0)
                     }
                     .pickerStyle(.segmented)
+                    .onChange(of: zoom) { _, _ in inicioZoom = 0 }
                 }
             } header: {
                 Text("Potência na bateria (média de cada minuto)")
@@ -447,18 +471,3 @@ struct CSVHistorico: Transferable {
     }
 }
 
-/// Gráfico de uma sessão que rola para o lado quando o zoom mostra só um pedaço.
-struct RolagemMinutos: ViewModifier {
-    let ativa: Bool
-    let janela: Double
-
-    func body(content: Content) -> some View {
-        if ativa {
-            content
-                .chartScrollableAxes(.horizontal)
-                .chartXVisibleDomain(length: janela)
-        } else {
-            content
-        }
-    }
-}
