@@ -21,6 +21,8 @@ final class Remoto {
     var aoReceberTel: ((Data, Bool) -> Void)?
     var aoReceberStatus: (([String: Any], Bool) -> Void)?
     var aoFalharComando: ((String) -> Void)?
+    /// Estado do histórico do ESP32 no Worker (menor, maior, seg, agora, hora).
+    var aoReceberHist: (([String: Any]) -> Void)?
 
     private let sessao: URLSession = {
         let c = URLSessionConfiguration.ephemeral
@@ -140,8 +142,22 @@ final class Remoto {
             aoReceberTel?(tel, !primeira && fresco)
         }
         if let st { aoReceberStatus?(st, !primeira) }
+        if let h = j["hist"] as? [String: Any] { aoReceberHist?(h) }
         primeira = false
         return nil
+    }
+
+    /// Registros do histórico guardados no Worker a partir de `desde` (até 1000 por vez).
+    func buscaHist(desde: UInt32) async -> (regs: Data, mais: Bool, hist: [String: Any]?)? {
+        guard estado == .conectado, let site else { return nil }
+        var c = URLComponents(url: site.appendingPathComponent("hist"), resolvingAgainstBaseURL: false)
+        c?.queryItems = [URLQueryItem(name: "desde", value: String(desde))]
+        guard let url = c?.url,
+              let res = try? await sessao.data(from: url),
+              (res.1 as? HTTPURLResponse)?.statusCode == 200,
+              let j = try? JSONSerialization.jsonObject(with: res.0) as? [String: Any],
+              let b = j["regs"] as? String, let regs = Data(base64Encoded: b) else { return nil }
+        return (regs, (j["mais"] as? Bool) ?? false, j["hist"] as? [String: Any])
     }
 
     private static func traduz(_ e: Error) -> String {

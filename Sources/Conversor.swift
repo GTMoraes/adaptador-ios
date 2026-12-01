@@ -292,6 +292,7 @@ final class Conversor: NSObject, ObservableObject {
         remoto.aoReceberTel = { [weak self] d, vivo in self?.recebeuRemoto(d, aoVivo: vivo) }
         remoto.aoReceberStatus = { [weak self] j, vivo in self?.recebeuStatusRemoto(j, aoVivo: vivo) }
         remoto.aoFalharComando = { [weak self] m in self?.erro = "Comando pela internet: \(m)." }
+        remoto.aoReceberHist = { [weak self] h in self?.histRemoto(h) }
         let nc = NotificationCenter.default
         nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.emPrimeiroPlano = false; self?.avaliaRemoto() }
@@ -920,6 +921,29 @@ final class Conversor: NSObject, ObservableObject {
         remotoTentouEm = nil
         if case .erro = remoto.estado { remoto.desconecta() }
         avaliaRemoto()
+    }
+
+    private var buscandoHist = false
+
+    /// v9.2: pela internet, o histórico vem do Worker (o ESP32 manda junto com o estado). Baixa o que falta.
+    private func histRemoto(_ h: [String: Any]) {
+        guard !bleConectado else { return }
+        let hs = Historico.shared
+        hs.statusRemoto(h)
+        let maior = (h["maior"] as? NSNumber)?.uint32Value ?? 0
+        let menor = (h["menor"] as? NSNumber)?.uint32Value ?? 1
+        guard !buscandoHist, maior > hs.ultimoSeq else { return }
+        buscandoHist = true
+        Task { @MainActor [weak self] in
+            defer { self?.buscandoHist = false }
+            var desde = max(hs.ultimoSeq + 1, menor)
+            for _ in 0..<20 {
+                guard let self, !self.bleConectado, let r = await self.remoto.buscaHist(desde: desde) else { return }
+                hs.recebeuRemoto(r.regs, status: r.hist)
+                if !r.mais || r.regs.isEmpty { return }
+                desde = hs.ultimoSeq + 1
+            }
+        }
     }
 
     private func remotoMudou(_ e: Remoto.Estado) {

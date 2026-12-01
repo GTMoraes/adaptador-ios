@@ -127,6 +127,8 @@ final class Historico: ObservableObject {
     @Published private(set) var espMenor: UInt32?
     @Published private(set) var espMaior: UInt32?
     @Published private(set) var conectado = false
+    /// v9.2: recebendo pela internet (sem Bluetooth).
+    @Published private(set) var pelaInternet = false
     /// Mostrar só uma bateria (id do perfil; 0 = as não registradas). nil = todas.
     @Published var filtroPerfil: UInt8? = nil { didSet { if filtroPerfil != oldValue { reconstruir() } } }
     /// Baterias que aparecem nos registros (0 = registros antigos, sem a bateria).
@@ -164,6 +166,7 @@ final class Historico: ObservableObject {
     func conectou(enviar: @escaping (Data) -> Void) {
         self.enviar = enviar
         conectado = true
+        pelaInternet = false
         tentativasDeBuraco = 0
         pedirStatus()
     }
@@ -225,6 +228,51 @@ final class Historico: ObservableObject {
             }
             pedeOQueFalta(menor: menor, maior: maior)
             if !sincronizando { aoAtualizar?() }
+        }
+    }
+
+    // MARK: Pela internet (v9.2: o ESP32 manda o histórico ao Worker junto com o estado)
+
+    private var ultimaHoraRemota: Double = 0
+
+    /// Estado do anel do ESP32 guardado no Worker: menor, maior, segmento e relógio no momento do envio (hora).
+    func statusRemoto(_ h: [String: Any]) {
+        guard !conectado else { return }                   // pelo Bluetooth vale o de lá
+        pelaInternet = true
+        func n(_ k: String) -> Double? { (h[k] as? NSNumber)?.doubleValue }
+        guard let seg = n("seg"), let ag = n("agora"), let hora = n("hora"), hora > 1_600_000_000,
+              hora != ultimaHoraRemota else { return }
+        ultimaHoraRemota = hora
+        if let m = n("menor") { espMenor = UInt32(m) }
+        if let m = n("maior") { espMaior = UInt32(m) }
+        let quando = Date(timeIntervalSince1970: hora)
+        let s16 = UInt16(seg), s32 = UInt32(ag)
+        segAtual = s16
+        relogioStatus = (s: s32, em: quando)
+        let semAncora = !ancoras.contains { $0.seg == s16 }
+        adicionaAncora(Ancora(seg: s16, s: s32, data: quando, manual: false))
+        if semAncora { reconstruir() }
+    }
+
+    /// Registros (32 bytes cada) baixados do Worker.
+    func recebeuRemoto(_ regs: Data, status h: [String: Any]?) {
+        let b = [UInt8](regs)
+        var novos = 0
+        var o = 0
+        while o + 32 <= b.count {
+            if let r = Registro.parse(b, at: o), brutos[r.seq] == nil {
+                brutos[r.seq] = Data(b[o..<(o + 32)])
+                novos += 1
+            }
+            o += 32
+        }
+        if let h { statusRemoto(h) }
+        if novos > 0 {
+            recebidos += novos
+            ultimaSync = Date()
+            reconstruir()
+            salvar()
+            aoAtualizar?()
         }
     }
 

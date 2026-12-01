@@ -81,6 +81,10 @@ struct HistoricoView: View {
     private var statusTexto: String {
         if hist.sincronizando { return "Recebendo do ESP32… \(hist.recebidos)" }
         if hist.conectado { return hist.ultimaSync != nil ? "Em dia com o ESP32" : "Conectado" }
+        if hist.pelaInternet {
+            if let m = hist.espMaior, hist.ultimoSeq >= m { return "Em dia pela internet" }
+            return "Recebendo pela internet…"
+        }
         return "Sem conexão: mostrando o que já foi baixado"
     }
 
