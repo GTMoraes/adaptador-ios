@@ -23,6 +23,8 @@ final class Remoto {
     var aoFalharComando: ((String) -> Void)?
     /// Estado do histórico do ESP32 no Worker (menor, maior, seg, agora, hora).
     var aoReceberHist: (([String: Any]) -> Void)?
+    /// v9.3: o último envio do Worker à Apple (Live Activity): {ativa, cod, motivo, hora}.
+    var aoReceberLA: (([String: Any]) -> Void)?
 
     private let sessao: URLSession = {
         let c = URLSessionConfiguration.ephemeral
@@ -143,6 +145,7 @@ final class Remoto {
         }
         if let st { aoReceberStatus?(st, !primeira) }
         if let h = j["hist"] as? [String: Any] { aoReceberHist?(h) }
+        if let l = j["la"] as? [String: Any] { aoReceberLA?(l) }
         primeira = false
         return nil
     }

@@ -33,6 +33,9 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.gtm.adaptador
         PRODUCT_NAME: Adaptador
+        # v9.3: push da Live Activity. O App ID com.gtm.adaptador precisa da capability Push Notifications.
+        # O workflow assina com este arquivo (codesign --entitlements) antes do envio ao TestFlight.
+        CODE_SIGN_ENTITLEMENTS: Adaptador.entitlements
         # só iPhone: o XcodeGen põe "1,2" no alvo por padrão, e o App Store Connect
         # recusa um app de iPad sem as quatro orientações (ITMS-90474)
         TARGETED_DEVICE_FAMILY: "1"

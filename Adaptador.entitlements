@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- v9.3: push da Live Activity (o Worker do batt.frx9.com atualiza pela Apple com o app fechado).
+	     "development" aqui; o envio ao TestFlight troca por "production" (perfil de distribuição). -->
+	<key>aps-environment</key>
+	<string>development</string>
+</dict>
+</plist>

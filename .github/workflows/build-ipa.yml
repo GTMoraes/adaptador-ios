@@ -148,7 +148,8 @@ jobs:
           for X in "$APP"/PlugIns/*.appex; do
             [ -d "$X" ] && { echo "assinando $X"; codesign --force --sign - "$X"; }
           done
-          codesign --force --sign - "$APP"
+          # v9.3: com o push da Live Activity (aps-environment); o export troca para o de produção
+          codesign --force --sign - --entitlements Adaptador.entitlements "$APP"
           cat > "$RUNNER_TEMP/export.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

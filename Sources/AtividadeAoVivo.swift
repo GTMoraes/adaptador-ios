@@ -15,6 +15,10 @@ import Foundation
 ///   notificação no começo da carga ou da descarga; um toque abre o app e ela começa.
 /// - ao terminar, mostra o resumo ("Entregou 12 Wh em 40 min") e some sozinha
 ///   N minutos depois, mesmo com o ESP32 já dormindo (fim com data de saída).
+/// - v9.3: pela internet o app não acorda em segundo plano. A atividade nasce com código de push;
+///   o app manda o código ao Worker (batt.frx9.com), e o Worker atualiza pela Apple (APNs) a cada
+///   envio do ESP32, com a mesma conta daqui. Enquanto o app atualiza sozinho (Bluetooth, ou app
+///   aberto pela internet), o Worker fica quieto.
 @MainActor
 final class AtividadeAoVivo: ObservableObject {
 
@@ -23,6 +27,11 @@ final class AtividadeAoVivo: ObservableObject {
 
     @Published private(set) var rodando = false
     @Published private(set) var falha: String?
+    /// v9.3: código de push da atividade (hex). nil = sem atividade ou o iOS ainda não deu.
+    @Published private(set) var tokenPush: String?
+    /// Mudou o código (atual, anterior): o Conversor avisa o Worker.
+    var aoMudarToken: ((String?, String?) -> Void)?
+    private var tarefaToken: Task<Void, Never>?
 
     /// Começa sozinha ao abrir o app com o conversor alimentando ou carregando.
     @Published var automatica: Bool = UserDefaults.standard.object(forKey: "laAuto") as? Bool ?? true {
@@ -94,6 +103,7 @@ final class AtividadeAoVivo: ObservableObject {
         }
         guard let primeira = vivas.first else { return }
         activity = primeira
+        observaToken(primeira)
         inicioAtividade = UserDefaults.standard.object(forKey: "laInicio") as? Date ?? Date()
         rodando = true
         for sobra in vivas.dropFirst() {
@@ -166,6 +176,7 @@ final class AtividadeAoVivo: ObservableObject {
         s.resumo = resumo
         s.atualizado = Date()
         let ate = (paradoDesde ?? Date()).addingTimeInterval(Double(minutosDepois) * 60)
+        largaToken()
         activity = nil
         ultimoEstado = nil
         inicioAtividade = nil
@@ -250,11 +261,17 @@ final class AtividadeAoVivo: ObservableObject {
             Task { await velha.end(nil, dismissalPolicy: .immediate) }
         }
         let estado = monta(t, estado: Self.codigo(t), tempo: ultimoTempo)
+        let conteudo = ActivityContent(state: estado, staleDate: Date().addingTimeInterval(Self.validade))
         do {
-            activity = try Activity.request(
-                attributes: AdaptadorAtributos(nome: Self.nome),
-                content: ActivityContent(state: estado, staleDate: Date().addingTimeInterval(Self.validade)),
-                pushType: nil)
+            // com código de push (v9.3); se o iOS recusar (app sem a permissão de push), sem ele
+            if let a = try? Activity.request(attributes: AdaptadorAtributos(nome: Self.nome), content: conteudo,
+                                             pushType: .token) {
+                activity = a
+            } else {
+                activity = try Activity.request(attributes: AdaptadorAtributos(nome: Self.nome), content: conteudo,
+                                                pushType: nil)
+            }
+            if let a = activity { observaToken(a) }
             inicioAtividade = Date()
             UserDefaults.standard.set(inicioAtividade, forKey: "laInicio")
             ultimoEstado = estado
@@ -269,6 +286,7 @@ final class AtividadeAoVivo: ObservableObject {
     }
 
     private func encerra() {
+        largaToken()
         let fim = activity
         let ultimo = ultimoEstado
         activity = nil
@@ -288,16 +306,42 @@ final class AtividadeAoVivo: ObservableObject {
         switch a.activityState {
         case .dismissed:
             dispensada = true
+            largaToken()
             activity = nil
             ultimoEstado = nil
             rodando = false
         case .ended:
+            largaToken()
             activity = nil
             ultimoEstado = nil
             rodando = false
         default:
             break
         }
+    }
+
+    // MARK: Push (v9.3)
+
+    private func observaToken(_ a: Activity<AdaptadorAtributos>) {
+        tarefaToken?.cancel()
+        tarefaToken = Task { @MainActor [weak self] in
+            for await d in a.pushTokenUpdates {
+                guard let self, !Task.isCancelled else { return }
+                let h = d.map { String(format: "%02x", $0) }.joined()
+                let antes = self.tokenPush
+                guard h != antes else { continue }
+                self.tokenPush = h
+                self.aoMudarToken?(h, antes)
+            }
+        }
+    }
+
+    private func largaToken() {
+        tarefaToken?.cancel()
+        tarefaToken = nil
+        let antes = tokenPush
+        tokenPush = nil
+        if antes != nil { aoMudarToken?(nil, antes) }
     }
 
     private func envia(_ s: AdaptadorAtributos.ContentState, forcar: Bool = false) {

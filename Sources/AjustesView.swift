@@ -324,6 +324,15 @@ struct AjustesView: View {
             if let f = ativ.falha {
                 Text(f).font(.caption).foregroundStyle(.orange)
             }
+            if ativ.rodando {
+                Label(ativ.tokenPush != nil ? "Atualiza também pela internet, com o app fechado"
+                                            : "Só pelo app (sem o código de push do iOS)",
+                      systemImage: ativ.tokenPush != nil ? "icloud" : "icloud.slash")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let l = conv.laRemota {
+                Text("Pela internet: " + l).font(.caption).foregroundStyle(.secondary)
+            }
         } header: {
             Text("Live Activity")
         } footer: {

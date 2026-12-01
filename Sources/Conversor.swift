@@ -2,6 +2,7 @@ import Foundation
 import CoreBluetooth
 import UserNotifications
 import UIKit
+import CryptoKit
 
 enum Conexao: Equatable {
     case bluetoothDesligado
@@ -293,17 +294,20 @@ final class Conversor: NSObject, ObservableObject {
         remoto.aoReceberStatus = { [weak self] j, vivo in self?.recebeuStatusRemoto(j, aoVivo: vivo) }
         remoto.aoFalharComando = { [weak self] m in self?.erro = "Comando pela internet: \(m)." }
         remoto.aoReceberHist = { [weak self] h in self?.histRemoto(h) }
+        remoto.aoReceberLA = { [weak self] l in self?.laRemota = Conversor.textoLA(l) }
+        AtividadeAoVivo.shared.aoMudarToken = { [weak self] atual, antes in self?.avisaLA(token: atual, anterior: antes) }
         let nc = NotificationCenter.default
         nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.emPrimeiroPlano = false; self?.avaliaRemoto() }
+            Task { @MainActor in self?.emPrimeiroPlano = false; self?.avaliaRemoto(); self?.avisaLA() }
         }
         nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.emPrimeiroPlano = true; self?.avaliaRemoto() }
+            Task { @MainActor in self?.emPrimeiroPlano = true; self?.avaliaRemoto(); self?.avisaLA() }
         }
         relogio = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.avaliaRemoto()
                 self?.verificaSilencio()
+                self?.batidaLA()
                 AtividadeAoVivo.shared.verifica()
             }
         }
@@ -797,6 +801,7 @@ final class Conversor: NSObject, ObservableObject {
         if bleConectado { statusRemoto = nil }
         verificaWifi(t)
         if let b = t.histUltimo { Historico.shared.verificaNovo(b) }
+        batidaLA()
         aprendeResistencia(t)
         ultimoPacote = Date()
         pacotes += 1
@@ -924,6 +929,74 @@ final class Conversor: NSObject, ObservableObject {
     }
 
     private var buscandoHist = false
+
+    // MARK: Live Activity pela internet (v9.3)
+
+    /// v9.3: o que o Worker conseguiu na última atualização pela Apple (visto pelo app pela internet).
+    @Published private(set) var laRemota: String?
+
+    static func textoLA(_ l: [String: Any]) -> String? {
+        let cod = (l["cod"] as? NSNumber)?.intValue ?? 0
+        let motivo = l["motivo"] as? String ?? ""
+        let h = (l["hora"] as? NSNumber)?.doubleValue ?? 0
+        guard h > 0 else { return nil }
+        let quando = Date(timeIntervalSince1970: h).formatted(date: .omitted, time: .shortened)
+        if cod == 200 { return "última atualização pela Apple às \(quando)" }
+        var s = cod == 0 ? "a Apple não respondeu" : "a Apple recusou (\(cod)\(motivo.isEmpty ? "" : " " + motivo))"
+        switch motivo {
+        case "InvalidProviderToken", "MissingProviderToken": s += ": confira APNS_KEY, APNS_KEY_ID e APNS_TEAM_ID no Worker"
+        case "TopicDisallowed", "BadTopic", "DeviceTokenNotForTopic": s += ": o app precisa da permissão de Push (App ID)"
+        default: break
+        }
+        return s + " · \(quando)"
+    }
+
+    private var laAvisoEm = Date.distantPast
+    private var laAvisoLocal: Bool?
+
+    /// O app está atualizando a Live Activity sozinho (Bluetooth, ou aberto pela internet).
+    private var laLocal: Bool { bleConectado || (remoto.estado == .conectado && emPrimeiroPlano) }
+
+    /// Diz ao Worker o código da Live Activity e se ele deve atualizar (o app não está atualizando sozinho).
+    /// `anterior` sem `token`: a atividade acabou.
+    func avisaLA(token: String? = nil, anterior: String? = nil) {
+        let atual = token ?? (anterior == nil ? ativ.tokenPush : nil)
+        guard let k = Chaveiro.chaveAdaptador,
+              let site = URL(string: siteURL.trimmingCharacters(in: .whitespaces)) else { return }
+        var j: [String: Any]
+        if let atual {
+            j = ["token": atual, "cap": capacidadeWh, "min": ativ.minutosDepois, "ble": laLocal]
+        } else if let anterior {
+            j = ["token": anterior, "fim": true]
+        } else { return }
+        guard let js = try? JSONSerialization.data(withJSONObject: j) else { return }
+        laAvisoEm = Date()
+        laAvisoLocal = atual != nil ? laLocal : nil
+        let ms = UInt64(Date().timeIntervalSince1970 * 1000)
+        var corpo = Data()
+        for i in 0..<8 { corpo.append(UInt8((ms >> (8 * UInt64(i))) & 0xFF)) }
+        corpo.append(js)
+        var assinar = Data([0x4C])                              // "L"
+        assinar.append(corpo)
+        corpo.append(Data(HMAC<SHA256>.authenticationCode(for: assinar, using: SymmetricKey(data: k))))
+        var req = URLRequest(url: site.appendingPathComponent("la"))
+        req.httpMethod = "POST"
+        req.httpBody = corpo
+        req.timeoutInterval = 10
+        // em segundo plano (o Bluetooth caiu, o app saiu da tela): pede uns segundos para terminar
+        let caixa = TarefaFundo()
+        caixa.id = UIApplication.shared.beginBackgroundTask(withName: "la") { caixa.termina() }
+        URLSession.shared.dataTask(with: req) { _, _, _ in
+            Task { @MainActor in caixa.termina() }
+        }.resume()
+    }
+
+    /// De tempos em tempos (e a cada pacote do Bluetooth): o Worker fica quieto só enquanto ouvir o app.
+    func batidaLA() {
+        guard ativ.tokenPush != nil else { return }
+        let local = laLocal
+        if local != laAvisoLocal || (local && Date().timeIntervalSince(laAvisoEm) > 50) { avisaLA() }
+    }
 
     /// v9.2: pela internet, o histórico vem do Worker (o ESP32 manda junto com o estado). Baixa o que falta.
     private func histRemoto(_ h: [String: Any]) {
@@ -1079,6 +1152,7 @@ extension Conversor: CBCentralManagerDelegate, CBPeripheralDelegate {
         conexaoBLE = .procurando
         atualizaConexao()
         desconectouEm = Date()
+        batidaLA()                           // v9.3: o Worker volta a atualizar a Live Activity
         agendaAvisoDeConexao()
         ativ.semConexao()
         // Volta a conectar sozinho quando o conversor reaparecer (vale em segundo plano).
@@ -1161,5 +1235,15 @@ extension Conversor: CBCentralManagerDelegate, CBPeripheralDelegate {
             return
         }
         if let e = error { erro = "Comando não chegou: \(e.localizedDescription)" }
+    }
+}
+
+/// Tarefa de segundo plano que termina uma vez só (pela resposta ou pelo prazo do iOS).
+final class TarefaFundo {
+    var id: UIBackgroundTaskIdentifier = .invalid
+    func termina() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
     }
 }
