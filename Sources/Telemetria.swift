@@ -213,7 +213,10 @@ struct Telemetria: Equatable {
     /// o IP2366 continua dizendo "carregando" com 0 A: aí o certo é "Bateria cheia".
     var cheiaNoCarregador: Bool { estado == .carregando && cargaCompleta }
     var rotuloEstado: String {
-        cheiaNoCarregador ? "Bateria cheia" : (soUsbA ? "Alimentando pela USB-A" : estado.rotulo)
+        if cheiaNoCarregador { return usbaEmUso ? "Bateria cheia · USB-A ligada" : "Bateria cheia" }
+        if soUsbA { return "Alimentando pela USB-A" }
+        if carregando && usbaEmUso { return "Carregando · USB-A ligada" }
+        return estado.rotulo
     }
     var iconeEstado: String { cheiaNoCarregador ? "checkmark.circle.fill" : estado.icone }
     var corEstado: Color { cheiaNoCarregador ? .green : estado.cor }
@@ -223,14 +226,22 @@ struct Telemetria: Equatable {
     /// O ESP32 reiniciou o U2 (a telinha) no último minuto, porque ele parou de responder.
     var u2ReiniciadoAgora: Bool { link & 0x08 != 0 }
 
-    /// Potência na bateria (W): a do IP2366 mais a estimativa da USB-A (fora da carga).
-    var pBat: Double { pBatIP + (bateriaEstimada ? pUsbA / Self.eficUsbA : 0) }
+    /// Potência líquida da bateria (W, com sinal: + entrando, − saindo): o que o IP2366 mede menos a
+    /// estimativa da USB-A. Carregando com a USB-A ligada, é o que sobra (pode até ficar negativo).
+    var pBatLiq: Double {
+        let ip = carregando ? pBatIP : (flags & 0x40 != 0 ? -pBatIP : 0)
+        return ip - (usbaEmUso ? pUsbA / Self.eficUsbA : 0)
+    }
+    /// Potência na bateria (W, sem sinal): a líquida.
+    var pBat: Double { abs(pBatLiq) }
     /// Só o que o IP2366 mede (USB-C).
     var pBatIP: Double { vbat * ibat }
-    /// Corrente da bateria com a estimativa da USB-A.
-    var ibatTotal: Double { bateriaEstimada && vbat > 5 ? ibat + pUsbA / Self.eficUsbA / vbat : ibat }
-    /// Parte da potência da bateria é estimada (USB-A em uso fora da carga).
-    var bateriaEstimada: Bool { usbaEmUso && !carregando }
+    /// Corrente da bateria (líquida, com a estimativa da USB-A).
+    var ibatTotal: Double { bateriaEstimada && vbat > 5 ? pBat / vbat : ibat }
+    /// Parte da potência da bateria é estimada (a USB-A em uso).
+    var bateriaEstimada: Bool { usbaEmUso }
+    /// USB-C com sinal: + entrando (carregador), − saindo (aparelho).
+    var pUsbcSinal: Double { carregando ? pUsbc : (flags & 0x40 != 0 ? -pUsbc : 0) }
 
     /// W saindo pela USB-A (só com algo ligado nela).
     var pUsbA: Double { usbaEmUso ? (usbaV ?? 0) * usbaA : 0 }
@@ -432,22 +443,27 @@ struct Amostra: Identifiable {
     let vbat: Double
 }
 
-/// v9.5: o que os gráficos mostram. Juntas: a bateria toda e a soma das portas (o gasto geral).
-/// Uma porta: a parte da bateria que vai para ela e a própria porta (o consumo daquele aparelho).
-/// A parte da USB-A na bateria é estimada (÷ 0,88); a da USB-C é o resto.
+/// v9.5: o que os gráficos mostram. Juntas: a bateria toda e as portas (o gasto geral). Uma porta: o que
+/// passa por ela e a parte da bateria que vai para ela (o consumo daquele aparelho). A parte da USB-A na
+/// bateria é estimada (÷ 0,88); a da USB-C é o resto.
+/// Regra dos gráficos: acima do zero é o que entra (verde), abaixo é o que sai (laranja); a bateria é a
+/// líquida (azul): acima do zero ganhando energia, abaixo perdendo. Assim, carregar pela USB-C com a
+/// USB-A ligada não mistura nada.
 enum VistaPortas: Int, CaseIterable, Identifiable {
     case juntas, usbC, usbA
     var id: Int { rawValue }
     var nome: String { ["Juntas", "USB-C", "USB-A"][rawValue] }
-    var serie: String { ["Portas", "USB-C", "USB-A"][rawValue] }
-    var cor: Color { [Color.cyan, Color.cyan, Color.mint][rawValue] }
-    /// (bateria, porta) em W
-    func valores(pBat: Double, pC: Double, pA: Double) -> (bat: Double, porta: Double) {
+    static let corEntra = Color.green
+    static let corSai = Color.orange
+    static let corBat = Color.blue
+    /// pBat e pC com sinal (+ entrando, − saindo); pA sem sinal (a USB-A só sai).
+    /// Devolve a bateria (com sinal), o que entra (≥ 0) e o que sai (≤ 0), em W.
+    func valores(pBat: Double, pC: Double, pA: Double) -> (bat: Double, entra: Double, sai: Double) {
         let batA = pA / Telemetria.eficUsbA
         switch self {
-        case .juntas: return (pBat, pC + pA)
-        case .usbC:   return (max(0, pBat - batA), pC)
-        case .usbA:   return (batA, pA)
+        case .juntas: return (pBat, max(0, pC), min(0, pC) - pA)
+        case .usbC:   return (pBat + batA, max(0, pC), min(0, pC))
+        case .usbA:   return (-batA, 0, -pA)
         }
     }
 }

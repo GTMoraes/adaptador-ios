@@ -291,7 +291,7 @@ struct LinhaSessao: View {
     }
 
     private var titulo: String {
-        let tipo = sessao.carga ? "Carga" : "Descarga"
+        let tipo = sessao.carga ? (sessao.usbA ? "Carga e USB-A" : "Carga") : "Descarga"
         if let i = sessao.inicio { return tipo + " às " + i.formatted(date: .omitted, time: .shortened) }
         return tipo + " (sem data)"
     }
@@ -334,7 +334,7 @@ struct SessaoView: View {
         let visiveis = SessaoView.reduz(comZoom ? pts.filter { $0.minuto >= ini - 1 && $0.minuto <= ini + Double(zoom) + 1 }
                                                 : pts, em: faixa)
         // v9.5: as portas juntas ou uma só (só com a USB-A separada nos registros); na v9.4, somadas
-        let v: VistaPortas = sessao.usbASeparada ? vista : (sessao.usbA ? .juntas : .usbC)
+        let v: VistaPortas = sessao.usbASeparada ? vista : .juntas
         return List {
             Section {
                 if sessao.usbASeparada {
@@ -343,23 +343,11 @@ struct SessaoView: View {
                     }
                     .pickerStyle(.segmented)
                 }
-                Chart {
-                    ForEach(visiveis, id: \.id) { p in
-                        let x = v.valores(pBat: p.bat, pC: p.c, pA: p.a)
-                        LineMark(x: .value("Minuto", p.minuto), y: .value("W", x.bat))
-                            .foregroundStyle(by: .value("Série", "Bateria"))
-                            .interpolationMethod(.monotone)
-                        LineMark(x: .value("Minuto", p.minuto), y: .value("W", x.porta))
-                            .foregroundStyle(by: .value("Série", v.serie))
-                            .interpolationMethod(.monotone)
-                    }
-                }
-                .chartForegroundStyleScale(domain: ["Bateria", v.serie],
-                                           range: [sessao.carga ? Color.green : Color.orange, v.cor])
-                .chartXScale(domain: faixa)
-                .chartPlotStyle { area in area.clipped() }
-                .chartXAxisLabel("minutos")
-                .chartYAxisLabel("W")
+                // acima do zero entra, abaixo sai; a linha é a bateria líquida (o mesmo gráfico do Painel)
+                GraficoSinal(pontos: visiveis.map { p in
+                    let x = v.valores(pBat: p.bat, pC: p.c, pA: p.a)
+                    return PontoSinal(id: p.id, x: p.minuto, bat: x.bat, entra: x.entra, sai: x.sai)
+                }, dominioX: faixa, rotuloX: "Minuto", rotuloEixoX: "minutos")
                 .frame(height: 180)
                 .background(GeometryReader { geo in
                     Color.clear
@@ -390,6 +378,8 @@ struct SessaoView: View {
                 }
             } header: {
                 Text("Potência (média de cada registro)")
+            } footer: {
+                Text(GraficoSinal<Double>.legenda)
             }
             Section("Resumo") {
                 Linha(rotulo: "Início", valor: sessao.inicio.map { $0.formatted(date: .abbreviated, time: .shortened) }
@@ -415,6 +405,11 @@ struct SessaoView: View {
                 // na USB-C, da v9.5 em diante cada porta tem a sua linha
                 Linha(rotulo: "Bateria", valor: (sessao.usbA ? "≈ −" : "−") + Fmt.wh(sessao.whBatSaiu)
                       + " · +" + Fmt.wh(sessao.whBatEntrou))
+                if sessao.carga && sessao.usbA {
+                    // carregando com a USB-A ligada: o que ficou na bateria
+                    let l = sessao.whBatLiq
+                    Linha(rotulo: "Bateria, líquido", valor: "≈ " + (l >= 0 ? "+" : "−") + Fmt.wh(abs(l)))
+                }
                 Linha(rotulo: sessao.usbA && !sessao.usbASeparada ? "USB-C e USB-A" : "USB-C",
                       valor: "−" + Fmt.wh(sessao.whCSaiu) + " · +" + Fmt.wh(sessao.whCEntrou))
                 if sessao.usbASeparada {
@@ -480,7 +475,7 @@ struct SessaoView: View {
                 }
             }
         }
-        .navigationTitle(sessao.carga ? "Carga" : "Descarga")
+        .navigationTitle(sessao.carga ? (sessao.usbA ? "Carga e USB-A" : "Carga") : "Descarga")
         .onAppear {
             let j = hist.janela(de: sessao)
             if let d = j.depoisDe { novaData = d } else if let a = j.antesDe { novaData = a }
@@ -490,8 +485,8 @@ struct SessaoView: View {
     private struct Ponto {
         var id = 0
         let minuto: Double
-        var bat = 0.0           // W na bateria (com a estimativa da USB-A)
-        var c = 0.0             // W na USB-C (saindo ou entrando)
+        var bat = 0.0           // W na bateria, líquida, com sinal (+ entrando, − saindo)
+        var c = 0.0             // W na USB-C, com sinal
         var a = 0.0             // W na USB-A (v9.5)
     }
 
@@ -507,9 +502,11 @@ struct SessaoView: View {
                 saida.append(Ponto(minuto: m(u.t + 1)))
                 saida.append(Ponto(minuto: m(r.inicioT - 1)))
             }
+            // com sinal (+ entrando, − saindo): a bateria líquida e a USB-C; a USB-A só sai
             let dur = max(1, Double(r.dur))
-            saida.append(Ponto(minuto: (m(r.inicioT) + m(r.t)) / 2, bat: r.potenciaMedia,
-                               c: Double(max(r.eCSai, r.eCEntra)) * 3.6 / dur, a: Double(r.eASai) * 3.6 / dur))
+            saida.append(Ponto(minuto: (m(r.inicioT) + m(r.t)) / 2,
+                               bat: (Double(r.eBatEntra) - Double(r.eBatSai)) * 3.6 / dur,
+                               c: (Double(r.eCEntra) - Double(r.eCSai)) * 3.6 / dur, a: Double(r.eASai) * 3.6 / dur))
             anterior = r
         }
         for i in saida.indices { saida[i].id = i }

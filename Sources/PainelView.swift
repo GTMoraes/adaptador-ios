@@ -122,11 +122,13 @@ struct PainelView: View {
 
     private func cartaoBateria(_ t: Telemetria) -> some View {
         // v9.4: com a USB-A, a corrente da bateria é estimada (≈): ninguém a mede nessa saída
+        // carregando com a USB-A ligada, o líquido (o que entra menos o que ela tira)
         let est = t.bateriaEstimada ? "≈ " : ""
+        let sentido = t.pBatLiq > 0.05 ? "entrando" : (t.pBatLiq < -0.05 ? "saindo" : "corrente")
         return Cartao(titulo: "Bateria", icone: "battery.75percent") {
             Grandeza(valor: Fmt.v(t.vbat), rotulo: "tensão")
-            Grandeza(valor: est + Fmt.a(t.ibatTotal), rotulo: t.carregando ? "entrando" : (t.descarregando ? "saindo" : "corrente"))
-            Grandeza(valor: est + Fmt.w(t.pBat), rotulo: "potência")
+            Grandeza(valor: est + Fmt.a(t.ibatTotal), rotulo: sentido)
+            Grandeza(valor: est + Fmt.w(t.pBat), rotulo: t.bateriaEstimada ? "potência líquida" : "potência")
         }
     }
 
@@ -145,7 +147,7 @@ struct PainelView: View {
     private func cartaoUsbc(_ t: Telemetria) -> some View {
         Cartao(titulo: "USB-C", icone: "cable.connector") {
             Grandeza(valor: Fmt.v(t.vsys), rotulo: "tensão")
-            Grandeza(valor: Fmt.a(t.isys), rotulo: t.carregando ? "entrando" : (t.descarregando ? "saindo" : "corrente"))
+            Grandeza(valor: Fmt.a(t.isys), rotulo: t.carregando ? "entrando" : (t.flags & 0x40 != 0 ? "saindo" : "corrente"))
             Grandeza(valor: Fmt.w(t.pUsbc), rotulo: "potência")
         }
     }
@@ -240,6 +242,81 @@ struct PainelView: View {
 // faltam, os registros de 1 minuto do ESP32. O gráfico desenha SÓ a janela visível (no máximo ~600 pontos) e
 // anda com o dedo. A rolagem do próprio Swift Charts (chartScrollableAxes) desenhava as 24 h inteiras na escala
 // do zoom: com 5 min na tela, uma faixa de ~290 telas de largura, e o app travava ao conectar.
+
+/// v9.5: um ponto do gráfico de potência com sinal (W): a bateria líquida, o que entra (≥ 0) e o que sai (≤ 0).
+struct PontoSinal<X: Plottable>: Identifiable {
+    let id: Int
+    let x: X
+    let bat: Double
+    let entra: Double
+    let sai: Double
+}
+
+/// v9.5: gráfico de potência com sinal, o mesmo no Painel e na sessão do Histórico. Acima do zero, o que entra
+/// (verde, área); abaixo, o que sai (laranja, área); a linha azul é a bateria líquida (acima do zero ganhando
+/// energia, abaixo perdendo). Carregar pela USB-C com a USB-A ligada aparece como as duas áreas ao mesmo tempo.
+struct GraficoSinal<X: Plottable & Comparable>: View {
+    let pontos: [PontoSinal<X>]
+    let dominioX: ClosedRange<X>
+    let rotuloX: String
+    var rotuloEixoX: String? = nil
+
+    static var legenda: String { "Acima do zero entra, abaixo sai. A linha é a bateria (líquida)." }
+
+    private var temEntra: Bool { pontos.contains { $0.entra > 0.05 } }
+    private var temSai: Bool { pontos.contains { $0.sai < -0.05 } }
+    /// Só as séries que aparecem (a legenda não mostra o que não está no gráfico).
+    private var escala: (dominio: [String], cores: [Color]) {
+        var d: [String] = [], c: [Color] = []
+        if temEntra { d.append("Entrando"); c.append(VistaPortas.corEntra) }
+        if temSai { d.append("Saindo"); c.append(VistaPortas.corSai) }
+        d.append("Bateria"); c.append(VistaPortas.corBat)
+        return (d, c)
+    }
+
+    var body: some View {
+        if let r = rotuloEixoX { grafico.chartXAxisLabel(r) } else { grafico }
+    }
+
+    private var grafico: some View {
+        let e = escala
+        let entra = temEntra, sai = temSai
+        return Chart {
+            ForEach(pontos) { p in
+                if entra {
+                    AreaMark(x: .value(rotuloX, p.x), y: .value("W", p.entra), stacking: .unstacked)
+                        .foregroundStyle(by: .value("Série", "Entrando"))
+                        .opacity(0.35)
+                        .interpolationMethod(.monotone)
+                }
+                if sai {
+                    AreaMark(x: .value(rotuloX, p.x), y: .value("W", p.sai), stacking: .unstacked)
+                        .foregroundStyle(by: .value("Série", "Saindo"))
+                        .opacity(0.35)
+                        .interpolationMethod(.monotone)
+                }
+                LineMark(x: .value(rotuloX, p.x), y: .value("W", p.bat))
+                    .foregroundStyle(by: .value("Série", "Bateria"))
+                    .interpolationMethod(.monotone)
+            }
+            RuleMark(y: .value("W", 0))
+                .foregroundStyle(Color.secondary.opacity(0.6))
+                .lineStyle(StrokeStyle(lineWidth: 0.5))
+        }
+        .chartForegroundStyleScale(domain: e.dominio, range: e.cores)
+        .chartXScale(domain: dominioX)
+        .chartYAxis {
+            AxisMarks { v in
+                AxisGridLine()
+                AxisValueLabel {
+                    if let y = v.as(Double.self) { Text(String(format: "%.0f", abs(y))) }   // sem o sinal
+                }
+            }
+        }
+        .chartYAxisLabel("W")
+        .chartPlotStyle { area in area.clipped() }      // a linha não passa da borda
+    }
+}
 
 struct PontoG: Identifiable {
     let id: Int
@@ -348,7 +425,7 @@ struct GraficoPainelView: View {
     /// "Esta sessão": do fim para trás, o trecho com potência passando (pausas de até 3 min não cortam).
     /// Sem nada passando agora, a última sessão.
     private func trechoDaSessao(_ pts: [PontoG]) -> ClosedRange<Date>? {
-        let ativo: (PontoG) -> Bool = { $0.pBat > 0.5 || $0.pUsbc > 0.5 || $0.pUsbA > 0.5 }
+        let ativo: (PontoG) -> Bool = { abs($0.pBat) > 0.5 || abs($0.pUsbc) > 0.5 || $0.pUsbA > 0.5 }
         guard let ultimo = pts.last(where: ativo) else { return nil }
         var inicio = ultimo.t, visto = ultimo.t
         for p in pts.reversed() where p.t <= ultimo.t && ativo(p) {
@@ -418,19 +495,10 @@ struct GraficoPainelView: View {
             if let f = faixa, mostrar.count >= 2 {
                 Group {
                     if grafico == 0 {
-                        Chart(mostrar) { a in
+                        GraficoSinal(pontos: mostrar.map { a in
                             let x = v.valores(pBat: a.pBat, pC: a.pUsbc, pA: a.pUsbA)
-                            LineMark(x: .value("Hora", a.t), y: .value("W", x.bat))
-                                .foregroundStyle(by: .value("Série", "Bateria"))
-                                .interpolationMethod(.monotone)
-                            LineMark(x: .value("Hora", a.t), y: .value("W", x.porta))
-                                .foregroundStyle(by: .value("Série", v.serie))
-                                .interpolationMethod(.monotone)
-                        }
-                        .chartForegroundStyleScale(domain: ["Bateria", v.serie], range: [Color.orange, v.cor])
-                        .chartYAxisLabel("W")
-                        .chartXScale(domain: f)
-                        .chartPlotStyle { area in area.clipped() }      // a linha não passa da borda
+                            return PontoSinal(id: a.id, x: a.t, bat: x.bat, entra: x.entra, sai: x.sai)
+                        }, dominioX: f, rotuloX: "Hora")
                     } else {
                         Chart(mostrar) { a in
                             LineMark(x: .value("Hora", a.t), y: .value("%", a.soc))
@@ -464,6 +532,10 @@ struct GraficoPainelView: View {
             }
             .pickerStyle(.segmented)
             .onChange(of: janelaMin) { _, _ in inercia?.cancel(); fimFixo = nil }
+            if grafico == 0 {
+                Text(GraficoSinal<Date>.legenda)
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
             if janelaMin > 0 {
                 HStack {
                     if let f = faixa, fimFixo != nil {

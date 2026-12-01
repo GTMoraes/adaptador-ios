@@ -183,9 +183,14 @@ private struct CartaoBloqueio: View {
                 // v9.4: as duas portas: o número grande é a soma; aqui, cada uma
                 HStack(spacing: 6) {
                     Image(systemName: "cable.connector.horizontal")
-                    Text("USB-C \(F.w(max(0, s.pUsbc - pa)))")
-                    Text("·").foregroundStyle(.tertiary)
-                    Text("USB-A \(F.w(pa))")
+                    if s.estado == AdaptadorAtributos.carregando {
+                        // carregando pela USB-C com a USB-A ligada: o número grande é o que entra
+                        Text("USB-A saindo \(F.w(pa))")
+                    } else {
+                        Text("USB-C \(F.w(max(0, s.pUsbc - pa)))")
+                        Text("·").foregroundStyle(.tertiary)
+                        Text("USB-A \(F.w(pa))")
+                    }
                     Text("\(F.v(va)) · \(F.a(ia))").foregroundStyle(.tertiary)
                 }
                 .font(.caption)

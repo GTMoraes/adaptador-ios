@@ -393,7 +393,8 @@ final class AtividadeAoVivo: ObservableObject {
         // v9.4: a USB-A entra na potência das portas; só ela: tensão e corrente dela
         let soA = t.soUsbA
         let porta: String? = t.usbaEmUso && !t.carregando ? (soA ? "USB-A" : "USB-C e A") : nil
-        let duas = ativo && porta == "USB-C e A"
+        // a USB-A à parte: com a USB-C também saindo, ou carregando pela USB-C com ela ligada
+        let duas = ativo && t.usbaEmUso && !soA
 
         return AdaptadorAtributos.ContentState(
             estado: estado,

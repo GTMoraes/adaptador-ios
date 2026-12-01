@@ -282,21 +282,30 @@ final class MotorAlertas {
 
     private func processaPortas(_ t: Telemetria, _ agora: Date) -> [Alerta] {
         var saida: [Alerta] = []
-        let saindo = firme == .saindo
+        // alimentando, ou carregando pela USB-C com a USB-A ligada (aí só a USB-A é uma porta de saída)
+        let carregando = firme == .carregando
+        let emSessao = firme == .saindo || carregando
         for p in [Porta.c, .a] {
             let at = ativa(p, t)
             if portaCand[p]?.ativa != at { portaCand[p] = (at, agora) }
-            guard saindo else { portas[p] = nil; continue }
+            guard emSessao else { portas[p] = nil; continue }
             let firmeAt = agora.timeIntervalSince(portaCand[p]?.desde ?? agora) >= 4 ? at : (portas[p] != nil)
-            // só avisa de uma porta com a outra em uso agora: sozinha, o começo e o fim são os da sessão
-            let outraAgora = portas[p.outra] != nil && ativa(p.outra, t)
+            // só avisa de uma porta com outra coisa acontecendo agora (a outra porta ou a carga): sozinha, o
+            // começo e o fim são os da sessão
+            let outraAgora = (portas[p.outra] != nil && ativa(p.outra, t)) || (carregando && t.carregando)
             let sessaoAntiga = sessao.map { agora.timeIntervalSince($0.inicio) > 6 } ?? false
             if firmeAt, portas[p] == nil {
                 portas[p] = SessaoPorta(inicio: agora, eInicial: energia(p, t))
                 if outraAgora, sessaoAntiga, prefs.inicio {
-                    saida.append(Alerta(id: "inicio-\(p.rawValue)", titulo: "Também alimentando pela \(p.rawValue)",
-                                        texto: "\(Fmt.w(potencia(p, t))) pela \(p.rawValue). As duas saídas somam "
-                                            + "\(Fmt.w(t.pPortas)). Bateria em \(Fmt.pct(t.soc))."))
+                    if carregando {
+                        saida.append(Alerta(id: "inicio-\(p.rawValue)", titulo: "Alimentando pela \(p.rawValue) enquanto carrega",
+                                            texto: "\(Fmt.w(potencia(p, t))) saindo pela \(p.rawValue). Na bateria ficam "
+                                                + "≈ \(Fmt.w(max(0, t.pBatLiq))). Bateria em \(Fmt.pct(t.soc))."))
+                    } else {
+                        saida.append(Alerta(id: "inicio-\(p.rawValue)", titulo: "Também alimentando pela \(p.rawValue)",
+                                            texto: "\(Fmt.w(potencia(p, t))) pela \(p.rawValue). As duas saídas somam "
+                                                + "\(Fmt.w(t.pPortas)). Bateria em \(Fmt.pct(t.soc))."))
+                    }
                 }
             } else if !firmeAt, let s = portas[p] {
                 portas[p] = nil
@@ -305,9 +314,10 @@ final class MotorAlertas {
                     let wh = max(0, energia(p, t) - s.eInicial)
                     let porque = s.avisouFim ? "O aparelho deve ter terminado de carregar"
                                              : "O aparelho foi tirado ou terminou de carregar"
+                    let resto = carregando ? "A bateria continua carregando (\(Fmt.w(t.pUsbc)) entrando)."
+                                           : "A \(p.outra.rawValue) continua (\(Fmt.w(potencia(p.outra, t))))."
                     saida.append(Alerta(id: "parou-\(p.rawValue)", titulo: "A \(p.rawValue) parou",
-                                        texto: "\(porque). Entregou \(Fmt.wh(wh)) em \(Fmt.duracao(dur)). "
-                                            + "A \(p.outra.rawValue) continua (\(Fmt.w(potencia(p.outra, t))))."))
+                                        texto: "\(porque). Entregou \(Fmt.wh(wh)) em \(Fmt.duracao(dur)). " + resto))
                 }
             }
             guard var s = portas[p] else { continue }
@@ -316,7 +326,7 @@ final class MotorAlertas {
             s.amostras += 1
             s.ema = s.amostras == 1 ? w : s.ema + (w - s.ema) / 15
             if s.amostras >= 10 { s.pico = max(s.pico, s.ema) }
-            let duas = portas[p.outra] != nil
+            let duas = portas[p.outra] != nil || carregando     // carregando: diz qual porta (a USB-A)
             let onde = duas ? " na \(p.rawValue)" : ""
             // queda: abaixo de 60% do pico por 30 s
             if prefs.queda, !s.avisouQueda, s.pico >= p.picoQueda, s.ema < 0.6 * s.pico, s.pico - s.ema >= p.difQueda {

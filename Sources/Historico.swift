@@ -36,6 +36,14 @@ struct Registro: Hashable {
     var eASai: UInt16 { usbASeparada ? pCMaxDW : 0 }
     /// mWh estimados que saíram da bateria para a USB-A (÷ 0,88).
     var eBatA: Double { Double(eASai) / Telemetria.eficUsbA }
+    /// Carga: o IP2366 carregando com energia entrando, mesmo com a USB-A puxando mais (antes da v9.5 era
+    /// "o que foi maior", e a carga com a USB-A ligada se partia em pedaços). Cheia no carregador com a
+    /// USB-A ligada é saída. Sem nenhum dos dois bits, pelo que foi maior.
+    var ehCarga: Bool {
+        if carregando && eBatEntra > 0 { return true }
+        if carregando || descarregando { return false }
+        return eBatEntra > eBatSai
+    }
     /// Só arredondamento do U2 com tudo parado (1–2 mWh, potência ~0): bateria cheia no carregador, em repouso.
     /// Não abre nem faz parte de sessão (o ESP32 v9.3 nem grava mais).
     var fantasma: Bool {
@@ -88,9 +96,9 @@ struct Registro: Hashable {
 struct SegGrafico {
     let ini: Date
     let fim: Date
-    let pb: Double          // W na bateria (com a estimativa da USB-A)
-    let pc: Double          // W na USB-C (saindo ou entrando)
-    let pa: Double          // W na USB-A (v9.5)
+    let pb: Double          // W na bateria, líquida, com sinal (+ entrando, − saindo; com a estimativa da USB-A)
+    let pc: Double          // W na USB-C, com sinal (+ entrando, − saindo)
+    let pa: Double          // W na USB-A (v9.5; só sai)
     let soc: Double?
 }
 
@@ -132,6 +140,8 @@ struct Sessao: Identifiable, Hashable {
     var usbASeparada: Bool { registros.contains { $0.usbASeparada } }
     /// Wh estimados que saíram da bateria para a USB-A, e o resto (para a USB-C).
     var whBatA: Double { whASaiu / Telemetria.eficUsbA }
+    /// Líquido da bateria (+ ganhou, − perdeu): numa carga com a USB-A ligada, o que sobrou.
+    var whBatLiq: Double { whBatEntrou - whBatSaiu }
     var whBatC: Double { max(0, whBatSaiu - whBatA) }
 }
 
@@ -438,9 +448,9 @@ final class Historico: ObservableObject {
             atual = []
         }
         for r in regs where !r.fantasma {
-            let carga = r.eBatEntra > r.eBatSai
+            let carga = r.ehCarga
             if let u = atual.last {
-                let uCarga = u.eBatEntra > u.eBatSai
+                let uCarga = u.ehCarga
                 let trocou = r.perfil != 0 && u.perfil != 0 && r.perfil != u.perfil
                 let buraco = r.seg != u.seg || r.inicioT > u.t + 180 || r.cobreSono || carga != uCarga || trocou
                 if buraco { fecha() }
@@ -456,8 +466,8 @@ final class Historico: ObservableObject {
                   let ini = data(seg: r.seg, s: r.inicioT) else { return nil }
             let dur = max(1, Double(r.dur))
             return SegGrafico(ini: ini, fim: fim,
-                              pb: Double(max(r.eBatSai, r.eBatEntra)) * 3.6 / dur,
-                              pc: Double(max(r.eCSai, r.eCEntra)) * 3.6 / dur,
+                              pb: (Double(r.eBatEntra) - Double(r.eBatSai)) * 3.6 / dur,
+                              pc: (Double(r.eCEntra) - Double(r.eCSai)) * 3.6 / dur,
                               pa: Double(r.eASai) * 3.6 / dur,
                               soc: r.soc == 255 ? nil : Double(r.soc))
         }.sorted { $0.ini < $1.ini }
@@ -520,7 +530,7 @@ final class Historico: ObservableObject {
         return Sessao(id: primeiro.seq, registros: rs,
                       inicio: data(seg: primeiro.seg, s: primeiro.inicioT),
                       fim: data(seg: ultimo.seg, s: ultimo.t),
-                      carga: entrou > saiu,
+                      carga: primeiro.ehCarga,
                       whBatSaiu: saiu, whBatEntrou: entrou, whCSaiu: cSaiu, whCEntrou: cEntrou, whASaiu: aSaiu,
                       mahSaiu: mahS, mahEntrou: mahE, picoW: pico,
                       socInicio: soc0, socFim: soc1,

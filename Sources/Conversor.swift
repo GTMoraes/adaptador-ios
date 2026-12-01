@@ -88,8 +88,9 @@ struct TesteCapacidade: Codable, Equatable {
         let e = entrouWh ?? 0
         return e > wh || (e == wh && carregandoNoInicio == true)
     }
-    var whMedido: Double { pelaCarga ? (entrouWh ?? 0) : wh }
-    var mahMedido: Double { pelaCarga ? (entrouMah ?? 0) : mah }
+    /// Pela carga, o líquido: o que entrou menos o que saiu ao mesmo tempo (a USB-A ligada durante a carga).
+    var whMedido: Double { pelaCarga ? max(0, (entrouWh ?? 0) - wh) : wh }
+    var mahMedido: Double { pelaCarga ? max(0, (entrouMah ?? 0) - mah) : mah }
     /// Começou do jeito certo: cheia para a descarga, vazia para a carga.
     var completo: Bool { pelaCarga ? socInicial <= 2 : cheiaNoInicio }
     var potenciaMedia: Double {
@@ -535,11 +536,11 @@ final class Conversor: NSObject, ObservableObject {
         if antes == 0 || abs(novo - antes) * 10 > antes { perfis[i].rMohm = novo }
     }
 
-    /// Potência média da bateria nos últimos `s` segundos (W).
+    /// Potência líquida média da bateria nos últimos `s` segundos (W, com sinal: + entrando, − saindo).
     func potenciaMedia(ultimos s: TimeInterval) -> Double {
         let corte = Date().addingTimeInterval(-s)
         let pts = historico.filter { $0.t >= corte }
-        guard !pts.isEmpty else { return tel?.pBat ?? 0 }
+        guard !pts.isEmpty else { return tel?.pBatLiq ?? 0 }
         return pts.map(\.pBat).reduce(0, +) / Double(pts.count)
     }
 
@@ -547,9 +548,9 @@ final class Conversor: NSObject, ObservableObject {
     func estimativa() -> (restanteWh: Double, tempo: TimeInterval?)? {
         guard let t = tel, t.socValida else { return nil }
         let restante = t.restanteWh ?? capacidadeWh * t.soc / 100     // ESP32 v8: pela energia
-        let p = potenciaMedia(ultimos: 60)
-        if t.descarregando, p > 1 { return (restante, restante / p * 3600) }
-        if t.carregando, p > 1 { return (restante, max(0, capacidadeWh - restante) / p * 3600) }
+        let p = potenciaMedia(ultimos: 60)       // líquida: carregando com a USB-A, o que sobra
+        if t.carregando { return (restante, p > 1 ? max(0, capacidadeWh - restante) / p * 3600 : nil) }
+        if t.descarregando, p < -1 { return (restante, restante / -p * 3600) }
         return (restante, nil)
     }
 
@@ -623,7 +624,8 @@ final class Conversor: NSObject, ObservableObject {
         var descarregou = false, carregou = false, encheu = false
         var fim: String?
         for r in h.registros where r.seg == seg && r.t > s0 {
-            let saindo = r.eBatSai > r.eBatEntra, entrando = r.eBatEntra > r.eBatSai
+            // pelo IP2366 (v9.5): carregando com a USB-A ligada continua sendo carga
+            let entrando = r.ehCarga, saindo = !entrando && (r.descarregando || r.eBatSai > r.eBatEntra)
             if sentido == nil {
                 if saindo { sentido = 1 } else if entrando { sentido = 2 }
             }
@@ -708,20 +710,22 @@ final class Conversor: NSObject, ObservableObject {
     func guardarComoTeste(_ s: Sessao, trocar: Bool = false) {
         if trocar, let velho = resultadoDaMesma(s) { resultados.removeAll { $0.id == velho.id } }
         let nominal = UserDefaults.standard.object(forKey: "ultimoNominal") as? Double ?? 4.0
-        let ativos = s.registros.filter { s.carga ? $0.eBatEntra > $0.eBatSai : $0.eBatSai > $0.eBatEntra }
+        let ativos = s.registros.filter { s.carga ? $0.ehCarga : !$0.ehCarga }
         let segundos = ativos.reduce(0.0) { $0 + Double($1.dur) }
         let vFinal = ativos.last(where: { $0.vbat10mV > 0 }).map { Double($0.vbat10mV) / 100 } ?? 0
-        let wh = s.carga ? s.whBatEntrou : s.whBatSaiu
+        // carga com a USB-A ligada: o líquido (o que entrou menos a estimativa do que saiu por ela)
+        let wh = s.carga ? max(0, s.whBatEntrou - (s.usbA ? s.whBatSaiu : 0)) : s.whBatSaiu
+        let mah = s.carga ? max(0, s.mahEntrou - (s.usbA ? s.mahSaiu : 0)) : s.mahSaiu
         let soc0 = s.socInicio ?? (s.carga ? 100 : 0)
         let encheu = s.registros.contains { $0.cheia }
         let r = ResultadoCapacidade(
             data: s.inicio ?? Date(), nome: resultados.first?.nome ?? "Bateria", nominalAh: nominal,
-            wh: wh, mah: Double(s.carga ? s.mahEntrou : s.mahSaiu), duracao: TimeInterval(s.segundos),
+            wh: wh, mah: Double(mah), duracao: TimeInterval(s.segundos),
             potenciaMedia: segundos > 0 ? wh * 3600 / segundos : 0,
             socInicial: Double(soc0), cheiaNoInicio: s.carga ? soc0 <= 2 : soc0 >= 100,
             vFinal: vFinal,
-            motivo: s.carga ? (encheu ? "Guardado do histórico · carga completa" : "Guardado do histórico · carga sem completar")
-                            : "Guardado do histórico",
+            motivo: (s.carga ? (encheu ? "Guardado do histórico · carga completa" : "Guardado do histórico · carga sem completar")
+                             : "Guardado do histórico") + (s.usbA ? " · com a USB-A (estimado)" : ""),
             pelaCarga: s.carga, perfil: s.perfil != 0 ? Int(s.perfil) : perfilEmUso?.id)
         resultados.insert(r, at: 0)
         resultados.sort { $0.data > $1.data }
@@ -913,8 +917,9 @@ final class Conversor: NSObject, ObservableObject {
         }
         if t.seq != ultimoSeq, t.dadosFrescos {
             ultimoSeq = t.seq
-            historico.append(Amostra(t: Date(), pBat: t.descarregando || t.carregando ? t.pBat : 0,
-                                     pUsbc: t.pUsbc, pUsbA: t.pUsbA, soc: t.soc, vbat: t.vbat))   // v9.5: cada porta
+            // com sinal (+ entrando, − saindo): a bateria líquida e a USB-C; a USB-A só sai
+            historico.append(Amostra(t: Date(), pBat: t.descarregando || t.carregando ? t.pBatLiq : 0,
+                                     pUsbc: t.pUsbcSinal, pUsbA: t.pUsbA, soc: t.soc, vbat: t.vbat))
             if historico.count > 3600 { historico.removeFirst(historico.count - 3600) }
             processaTeste(t)
 
