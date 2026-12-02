@@ -219,6 +219,20 @@ struct AjustesView: View {
 
     private var checagem: some View {
         Section {
+            if let t = conv.tel, let a = t.segAcordado {      // ESP32 v9.6
+                if let s = SonoESP32.desdeQueSaiu(t) {
+                    SonoESP32.LinhaSono(titulo: "Desde que você saiu do app (\(SonoESP32.quando(s.quando)))",
+                                    acordado: s.acordado, dormindo: s.dormindo)
+                }
+                SonoESP32.LinhaSono(titulo: "Desde que a bateria foi encaixada", acordado: a, dormindo: t.segDormindo)
+                if t.repousoMin > 0 {
+                    LabeledContent("Parado há", value: Fmt.duracao(Double(t.repousoMin) * 60))
+                }
+            }
+            if let s = conv.tel?.sonoEmMinRaw {                // ESP32 v9.7
+                LabeledContent("Dorme", value: s == 0xFE ? "não (saída USB-C desligada)"
+                               : s == 0xFF ? "30 min depois de tudo parar" : "em \(s) min, se nada mudar")
+            }
             Picker("Checagem pelo relógio", selection: Binding(
                 get: { conv.tel?.intervaloMin ?? 2 },
                 set: { conv.definirIntervalo($0) })) {
@@ -232,12 +246,23 @@ struct AjustesView: View {
         } header: {
             Text("Sono do ESP32")
         } footer: {
-            Text(conv.tel?.intervaloMin == nil
-                 ? "Precisa do ESP32 v6 (atualize por Wi-Fi)."
-                 : "Dormindo, o ESP32 acorda nesse intervalo para ver se começou uma carga ou descarga "
-                   + "(além do botão e do carregador, pelos fios 3 e 4). Cada checagem dura ~1,5 s: "
-                   + "a cada 2 min, ~1% da bateria em duas semanas; a cada 30 min, quase nada.")
+            Text(rodapeSono)
         }
+    }
+
+    /// Texto do rodapé do sono (montado aos pedaços: numa expressão só, o compilador demora a conferir os tipos).
+    private var rodapeSono: String {
+        guard let t = conv.tel, t.intervaloMin != nil else { return "Precisa do ESP32 v6 (atualize por Wi-Fi)." }
+        var s = ""
+        if t.esp32v97 { s += "Acordado, ele dorme 30 min depois de tudo parar (com a saída USB-C desligada, não dorme). " }
+        s += "Dormindo, o ESP32 acorda nesse intervalo para ver se começou uma carga ou descarga "
+        s += "(além do botão e do carregador, pelos fios 3 e 4). Cada checagem dura ~1,5 s: "
+        s += "a cada 2 min, ~1% da bateria em duas semanas; a cada 30 min, quase nada."
+        if t.segAcordado != nil {
+            s += " Acordado (Bluetooth e Wi-Fi ligados), ele gasta bem mais: muito tempo acordado com nada "
+            s += "ligado é o que desce a % parado. Com esta tela aberta ele não dorme."
+        }
+        return s
     }
 
     static func duracao(_ s: Int) -> String {
@@ -412,13 +437,15 @@ struct AjustesView: View {
                           systemImage: t.u2Grava < 0x80 ? "checkmark.circle" : "exclamationmark.triangle")
                         .foregroundStyle(t.u2Grava < 0x80 ? Color.green : Color.orange)
                 }
-                if t.u2Versao != 33 {
-                    Button(t.u2Versao == nil ? "Gravar o U2 v3.3 (recuperar)" : "Atualizar o U2 para a v3.3") {
+                // o ESP32 v9.7 traz o U2 v3.4 (e a v3.3 para voltar); o v8-v9.6, a v3.3 (e a v3.2)
+                let nova = t.esp32v97 ? "v3.4" : "v3.3", anterior = t.esp32v97 ? "v3.3" : "v3.2"
+                if t.u2Versao != (t.esp32v97 ? 34 : 33) {
+                    Button(t.u2Versao == nil ? "Gravar o U2 \(nova) (recuperar)" : "Atualizar o U2 para a \(nova)") {
                         confirmarU2Nova = true
                     }
                     .disabled((1...4).contains(t.u2Grava))
                 } else {
-                    Button("Voltar o U2 para a v3.2", role: .destructive) { confirmarU2Volta = true }
+                    Button("Voltar o U2 para a \(anterior)", role: .destructive) { confirmarU2Volta = true }
                         .disabled((1...4).contains(t.u2Grava))
                 }
             }
@@ -432,22 +459,47 @@ struct AjustesView: View {
         } header: {
             Text("Gravação do firmware do U2")
         } footer: {
-            Text("O ESP32 v8 grava o U2 pelos mesmos fios, sem o Pico, em poucos segundos. Ele só grava se o U2 estiver "
-                 + "na v3.2 ou na v3.3 (o backup é o arquivo da v3.2 no PC). O modo SWD devolve o furo SWDIO do J5 "
-                 + "para o Pico; enquanto ele estiver ligado, não chega telemetria. Ele desliga sozinho depois de 10 min.")
+            Text(rodapeGravacao)
         }
-        .confirmationDialog("Atualizar o U2 para a v3.3?", isPresented: $confirmarU2Nova, titleVisibility: .visible) {
-            Button("Gravar") { conv.enviar(.gravarU2v33) }
+        .confirmationDialog(conv.tel?.esp32v97 == true ? "Atualizar o U2 para a v3.4?" : "Atualizar o U2 para a v3.3?",
+                            isPresented: $confirmarU2Nova, titleVisibility: .visible) {
+            Button("Gravar") { conv.enviar(.gravarU2Nova) }
         } message: {
-            Text("O ESP32 grava pelo SWD, em uns 5 s. A telinha do conversor congela durante a gravação e depois "
-                 + "reinicia (a % e os contadores do U2 recomeçam); o conversor continua carregando e alimentando. "
-                 + "Não tire a bateria nesse meio tempo. A v3.3 traz a ventoinha manual e a % pela energia na tela do conversor.")
+            Text(textoGravarU2)
         }
-        .confirmationDialog("Voltar o U2 para a v3.2?", isPresented: $confirmarU2Volta, titleVisibility: .visible) {
-            Button("Voltar para a v3.2", role: .destructive) { conv.enviar(.voltarU2v32) }
+        .confirmationDialog(conv.tel?.esp32v97 == true ? "Voltar o U2 para a v3.3?" : "Voltar o U2 para a v3.2?",
+                            isPresented: $confirmarU2Volta, titleVisibility: .visible) {
+            Button("Voltar", role: .destructive) { conv.enviar(.voltarU2) }
         } message: {
-            Text("Sai a ventoinha manual e a % pela energia na tela do conversor. Dá para gravar a v3.3 de novo depois.")
+            Text(conv.tel?.esp32v97 == true
+                 ? "Sai o controle da saída USB-C pelo app. Dá para gravar a v3.4 de novo depois."
+                 : "Sai a ventoinha manual e a % pela energia na tela do conversor. Dá para gravar a v3.3 de novo depois.")
         }
+    }
+
+    private var rodapeGravacao: String {
+        var s = conv.tel?.esp32v97 == true ? "O ESP32 grava" : "O ESP32 v8 grava"
+        s += " o U2 pelos mesmos fios, sem o Pico, em poucos segundos. Ele só grava se o U2 estiver "
+        if conv.tel?.esp32v97 == true {
+            s += "na v3.3 ou na v3.4 (os arquivos das duas e o backup do original ficam no PC). "
+        } else {
+            s += "na v3.2 ou na v3.3 (o backup é o arquivo da v3.2 no PC). "
+        }
+        s += "O modo SWD devolve o furo SWDIO do J5 para o Pico; enquanto ele estiver ligado, não chega telemetria. "
+        s += "Ele desliga sozinho depois de 10 min."
+        return s
+    }
+
+    private var textoGravarU2: String {
+        var s = "O ESP32 grava pelo SWD, em uns 5 s. A telinha do conversor congela durante a gravação e depois "
+        s += "reinicia (a % e os contadores do U2 recomeçam); o conversor continua carregando e alimentando. "
+        s += "Não tire a bateria nesse meio tempo. "
+        if conv.tel?.esp32v97 == true {
+            s += "A v3.4 deixa o ESP32 apertar o botão do conversor (ligar e desligar a saída USB-C pelo app) e conta os toques nele."
+        } else {
+            s += "A v3.3 traz a ventoinha manual e a % pela energia na tela do conversor."
+        }
+        return s
     }
 
     private var sobre: some View {
@@ -475,6 +527,49 @@ struct AjustesView: View {
             }
             Linha(rotulo: "Build", valor: "\(BuildInfo.run) · \(BuildInfo.commit)")
             Linha(rotulo: "Compilado em", valor: BuildInfo.date)
+        }
+    }
+}
+
+/// ESP32 v9.6: quanto tempo o ESP32 ficou acordado e dormindo. Ao sair do app guarda os contadores
+/// do último pacote; nos Ajustes mostra a diferença até agora.
+enum SonoESP32 {
+    private static let ud = UserDefaults.standard
+
+    static func guardar(_ t: Telemetria?, _ quando: Date?) {
+        guard let t, let a = t.segAcordado, let quando else { return }
+        ud.set(a, forKey: "sono.acordado")
+        ud.set(t.segDormindo, forKey: "sono.dormindo")
+        ud.set(quando.timeIntervalSince1970, forKey: "sono.quando")
+    }
+
+    static func desdeQueSaiu(_ t: Telemetria) -> (acordado: Int, dormindo: Int, quando: Date)? {
+        guard let a = t.segAcordado, ud.object(forKey: "sono.quando") != nil else { return nil }
+        let a0 = ud.integer(forKey: "sono.acordado"), d0 = ud.integer(forKey: "sono.dormindo")
+        guard a >= a0, t.segDormindo >= d0 else { return nil }       // o ESP32 recomeçou (bateria trocada)
+        return (a - a0, t.segDormindo - d0, Date(timeIntervalSince1970: ud.double(forKey: "sono.quando")))
+    }
+
+    static func quando(_ d: Date) -> String {
+        Calendar.current.isDateInToday(d) ? d.formatted(date: .omitted, time: .shortened)
+            : d.formatted(.dateTime.day().month(.abbreviated).hour().minute())
+    }
+
+    struct LinhaSono: View {
+        let titulo: String
+        let acordado: Int
+        let dormindo: Int
+
+        var body: some View {
+            let total = acordado + dormindo
+            VStack(alignment: .leading, spacing: 3) {
+                Text(titulo)
+                Text("Acordado \(Fmt.duracao(Double(acordado))) · dormindo \(Fmt.duracao(Double(dormindo)))"
+                     + (total > 0 ? " (\(acordado * 100 / total)% acordado)" : ""))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
         }
     }
 }

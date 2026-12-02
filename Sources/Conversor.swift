@@ -42,8 +42,8 @@ enum Comando: UInt8 {
     case ventAutomatica = 0x41  // v8: ventoinha automática
     case ventLigada    = 0x42   // v8: ligada (só com o conversor trabalhando)
     case ventDesligada = 0x43   // v8: desligada (liga mesmo assim a partir de 4 A)
-    case gravarU2v33   = 0x47   // v8: o ESP32 grava o U2 v3.3 pelo SWD
-    case voltarU2v32   = 0x48   // v8: o ESP32 volta o U2 para a v3.2
+    case gravarU2Nova  = 0x47   // o ESP32 grava o U2 novo pelo SWD (ESP32 v9.7: v3.4; v8: v3.3)
+    case voltarU2      = 0x48   // volta o U2 para o anterior (ESP32 v9.7: v3.3; v8: v3.2)
     // 0x70–0x7F: configuração do Wi-Fi (v9), só pelo Bluetooth — ver WifiAdaptador.swift
     case ficarAcordado = 0x49   // v8.1: o ESP32 não dorme por 90 s (Ajustes abertos)
     case oledAvisosDesl = 0x38
@@ -381,6 +381,11 @@ final class Conversor: NSObject, ObservableObject {
     func definirIntervalo(_ minutos: Int) {
         guard (1...60).contains(minutos) else { return }
         escreve(Data([0x50, UInt8(minutos)]))
+    }
+
+    /// ESP32 v9.7 + U2 v3.4: liga ou desliga a saída USB-C (o U2 aperta o botão do conversor).
+    func definirUsbc(_ ligada: Bool) {
+        enviarBytes([0x4C, ligada ? 1 : 0])
     }
 
     private func enviarBytes(_ b: [UInt8]) {

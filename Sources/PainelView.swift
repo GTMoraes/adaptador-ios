@@ -6,6 +6,8 @@ struct PainelView: View {
     @EnvironmentObject var conv: Conversor
     @EnvironmentObject var ativ: AtividadeAoVivo
     @StateObject private var grafico = GraficoPainel()
+    /// v9.7: o que foi pedido à USB-C, até o pacote confirmar (ou 20 s)
+    @State private var usbcPedida: (ligada: Bool, ate: Date)?
 
     var body: some View {
         NavigationStack {
@@ -20,6 +22,7 @@ struct PainelView: View {
                             cartaoBateria(t)
                             cartaoUsbc(t)
                         }
+                        if t.usbcControle { saidaUsbc(t) }
                         if t.usbaV != nil { cartaoUsbA(t) }
                         cartaoEficiencia(t)
                         GraficoPainelView(g: grafico, temUsbA: t.usbaV != nil)
@@ -104,10 +107,18 @@ struct PainelView: View {
             switch t.socRef {
             case 2: origem = "% pela energia, desde a carga completa"
             case 3: origem = "% pela energia, desde a bateria vazia"
+            case 4: origem = "% pela energia, acertada pela tensão depois de um descanso"
             default: origem = "% pela energia (começou pela tensão)"
             }
         }
-        return s + "\n(\(base): \(Fmt.wh(conv.capacidadeWh)) · \(origem))"
+        var r = s + "\n(\(base): \(Fmt.wh(conv.capacidadeWh)) · \(origem))"
+        // ESP32 v9.6: parado 1 h ou mais, a % pela energia discordou da tensão em mais de 8 pontos
+        if let de = t.correcaoDe, t.correcaoHaMin < 24 * 60 {
+            let quando = Date().addingTimeInterval(-Double(t.correcaoHaMin) * 60)
+            r += "\nCorrigida pela tensão às \(quando.formatted(date: .omitted, time: .shortened)): \(de)% → \(t.correcaoPara)%"
+                + " (o adaptador gasta um pouco parado e nenhum contador vê)"
+        }
+        return r
     }
 
     private func selos(_ t: Telemetria) -> some View {
@@ -139,6 +150,48 @@ struct PainelView: View {
             Grandeza(valor: est + Fmt.a(t.ibatTotal), rotulo: sentido)
             Grandeza(valor: est + Fmt.w(t.pBat), rotulo: t.bateriaEstimada ? "potência líquida" : "potência")
         }
+    }
+
+    /// v9.7: liga e desliga a saída USB-C. Quem aperta o botão do conversor é o U2 v3.4.
+    private func saidaUsbc(_ t: Telemetria) -> some View {
+        let pedida = usbcPedida.flatMap { $0.ate > Date() && $0.ligada == t.usbcDesligada ? $0.ligada : nil }
+        let ligada = pedida ?? !t.usbcDesligada
+        let esperando = pedida != nil || t.usbcOcupado
+        let texto: String
+        if t.usbcFalhou && pedida == nil {
+            texto = "O toque no botão não fez efeito. Tente de novo ou use o botão do conversor."
+        } else if !ligada {
+            texto = "Dois toques no botão do conversor ligam de novo. Desligada, o ESP32 não dorme."
+        } else {
+            texto = "Dois toques no botão do conversor também desligam."
+        }
+        return HStack(spacing: 12) {
+            Image(systemName: ligada ? "powerplug.fill" : "powerplug")
+                .font(.title3)
+                .foregroundStyle(ligada ? Color.green : Color.secondary)
+                .frame(width: 28)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(ligada ? "Saída USB-C ligada" : "Saída USB-C desligada")
+                    .font(.subheadline.weight(.semibold))
+                Text(texto)
+                    .font(.caption)
+                    .foregroundStyle(t.usbcFalhou && pedida == nil ? Color.orange : Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 4)
+            if esperando { ProgressView() }
+            Toggle("Saída USB-C", isOn: Binding(
+                get: { ligada },
+                set: { nova in
+                    usbcPedida = (nova, Date().addingTimeInterval(20))
+                    conv.definirUsbc(nova)
+                }))
+                .labelsHidden()
+                .disabled(esperando)
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 16).fill(Color(.secondarySystemBackground)))
+        .sensoryFeedback(.selection, trigger: t.usbcDesligada)
     }
 
     /// v9.4: a USB-A, medida pelo U2 (a mesma conta da tela do conversor).

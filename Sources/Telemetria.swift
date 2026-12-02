@@ -85,6 +85,26 @@ struct Telemetria: Equatable {
     var eSaiuBatA = 0.0
     /// Eficiência estimada do regulador de 5 V da USB-A (ninguém mede a corrente da bateria nela).
     static let eficUsbA = 0.88
+    /// ESP32 v9.6: segundos acordado e dormindo desde que a bateria foi encaixada (ou o ESP32 reiniciou).
+    var segAcordado: Int? = nil
+    var segDormindo = 0
+    /// Minutos parado (sem carga, descarga nem USB-A); 0 = em uso.
+    var repousoMin = 0
+    /// Última correção da % pela tensão em repouso (de → para, há quantos minutos); nil = nenhuma.
+    var correcaoDe: Int? = nil
+    var correcaoPara = 0
+    var correcaoHaMin = 0
+    /// ESP32 v9.7: saída USB-C (0 nunca mexida, 1 ligada, 2 desligada); nil = ESP32 antigo.
+    var usbcModo: Int? = nil
+    /// O U2 v3.4 aperta o botão do conversor (é ele que liga e desliga a USB-C).
+    var usbcU2Aperta = false
+    var usbcFalhou = false
+    var usbcOcupado = false
+    /// Minutos até o ESP32 dormir se nada mudar; 0xFE não dorme (USB-C desligada), 0xFF acordado por outro motivo.
+    var sonoEmMinRaw: Int? = nil
+    var esp32v97: Bool { usbcModo != nil }
+    var usbcControle: Bool { usbcModo != nil && usbcU2Aperta }
+    var usbcDesligada: Bool { usbcModo == 2 }
     var tlsDiagnostico: String? {
         if envioHttp {
             switch tlsErro {
@@ -166,7 +186,8 @@ struct Telemetria: Equatable {
     var u2Grava = 0
     var u2GravaPct = 0
     var socPelaEnergia = false
-    /// 1 começou pela tensão, 2 contando desde a carga completa, 3 desde o corte da descarga
+    /// 1 começou pela tensão, 2 contando desde a carga completa, 3 desde o corte da descarga,
+    /// 4 (v9.6) corrigida pela tensão depois de um descanso
     var socRef = 0
     /// a % do U2, pela tensão (guardada quando `soc` é a pela energia)
     var socTensao: Double? = nil
@@ -405,6 +426,24 @@ struct Telemetria: Equatable {
             t.eSaiuA = Double(u32(115)) / 1000
             t.eSaiuBatA = Double(u32(119)) / 1000
             t.eSaiuBat += t.eSaiuBatA
+        }
+        if b.count >= 137 {                               // ESP32 v9.6: sono e correção pela tensão
+            t.segAcordado = u32(123)
+            t.segDormindo = u32(127)
+            t.repousoMin = u16(131)
+            if b[134] != 255, u16(135) != 0xFFFF {
+                t.correcaoDe = Int(b[133])
+                t.correcaoPara = Int(b[134])
+                t.correcaoHaMin = u16(135)
+            }
+        }
+        if b.count >= 139 {                               // ESP32 v9.7: saída USB-C e sono
+            let u = Int(b[137])
+            t.usbcModo = u & 3
+            t.usbcU2Aperta = u & 4 != 0
+            t.usbcFalhou = u & 8 != 0
+            t.usbcOcupado = u & 16 != 0
+            t.sonoEmMinRaw = Int(b[138])
         }
         return t
     }
