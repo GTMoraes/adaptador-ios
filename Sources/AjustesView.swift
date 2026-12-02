@@ -19,7 +19,6 @@ struct AjustesView: View {
                 telaDoConversor
                 ventoinha
                 contadores
-                usbA
                 avisos
                 liveActivity
                 telinhaESP32
@@ -220,16 +219,6 @@ struct AjustesView: View {
 
     private var checagem: some View {
         Section {
-            if let t = conv.tel, let a = t.segAcordado {      // ESP32 v9.6
-                if let s = SonoESP32.desdeQueSaiu(t) {
-                    SonoESP32.LinhaSono(titulo: "Desde que você saiu do app (\(SonoESP32.quando(s.quando)))",
-                                    acordado: s.acordado, dormindo: s.dormindo)
-                }
-                SonoESP32.LinhaSono(titulo: "Desde que a bateria foi encaixada", acordado: a, dormindo: t.segDormindo)
-                if t.repousoMin > 0 {
-                    LabeledContent("Parado há", value: Fmt.duracao(Double(t.repousoMin) * 60))
-                }
-            }
             if let s = conv.tel?.sonoEmMinRaw {                // ESP32 v9.7
                 LabeledContent("Dorme", value: s == 0xFE ? "não (saída USB-C desligada)"
                                : s == 0xFF ? "30 min depois de tudo parar" : "em \(s) min, se nada mudar")
@@ -268,15 +257,6 @@ struct AjustesView: View {
 
     static func duracao(_ s: Int) -> String {
         s < 60 ? "\(s) s" : s % 60 == 0 ? "\(s / 60) min" : "\(s / 60) min \(s % 60) s"
-    }
-
-    static func ultimoSono(_ t: Telemetria) -> String {
-        let n = t.intervaloMin.map { "\($0) min" } ?? "o intervalo"
-        guard t.ultimoSonoSoRelogio else { return "botão, carregador ou a cada \(n)" }
-        var s = "só pelo relógio"
-        if let d = t.sonoDuracaoS { s += ", \(duracao(d))" }
-        if let m = t.sonoMotivo { s += " (\(m))" }
-        return s
     }
 
     private var atualizacaoESP32: some View {
@@ -325,35 +305,6 @@ struct AjustesView: View {
     }
 
     /// v9.4: a USB-A pelo sensor do U2, com a média de 10 s para ver se o próprio ESP32 aparece nele.
-    private var usbA: some View {
-        Section {
-            if let t = conv.tel, let v = t.usbaV {
-                LabeledContent("Agora", value: t.usbaEmUso
-                               ? "\(Fmt.v(v)) · \(Fmt.a(t.usbaA)) · \(Fmt.w(t.pUsbA))"
-                               : "nada ligado · \(Fmt.v(v))")
-                LabeledContent("Sensor, média de 10 s", value: "\(Int((t.usbaMediaMA ?? 0).rounded())) mA")
-                LabeledContent("Saiu por ela", value: Fmt.wh(t.eSaiuA))
-                if t.wifi != nil {
-                    Toggle("Wi-Fi do adaptador ligado", isOn: Binding(
-                        get: { !t.wifiDesligadoApp },
-                        set: { liga in _ = conv.wifiManual(liga ? 0 : 1) }))
-                        .disabled(conv.conexao != .conectado)
-                }
-            } else {
-                Text("Precisa do ESP32 v9.4 (atualize por Wi-Fi).")
-                    .foregroundStyle(.secondary)
-            }
-        } header: {
-            Text("USB-A")
-        } footer: {
-            Text("O ESP32 lê o mesmo sensor da tela do conversor (18 mA por unidade). Conta como ligado acima de "
-                 + "~130 mA na média de 5 s. A bateria não é medida nessa saída: o que sai dela é estimado "
-                 + "como USB-A ÷ \(Fmt.n(Telemetria.eficUsbA, 2)).\n"
-                 + "Teste: com nada na USB-A, olhe a média de 10 s com o Wi-Fi do adaptador ligado e depois "
-                 + "desligado (espere uns 15 s em cada). Se mudar, o consumo do próprio ESP32 passa pelo sensor.")
-        }
-    }
-
     private var avisos: some View {
         Section {
             NavigationLink {
@@ -488,15 +439,12 @@ struct AjustesView: View {
     }
 
     /// v9.8: diagnóstico do botão do conversor e os registradores do chip de carga (só leitura).
+    /// v10.1: só o transistor do pino 10 (o diagnóstico da linha do botão e dos registradores saiu).
     @ViewBuilder private var botaoConversor: some View {
-        if let t = conv.tel, let tq = t.btnToques {
+        if let t = conv.tel, let n = t.fioToques {             // ESP32 v10
             Section {
-                LabeledContent("Linha do botão agora", value: t.btnLinhaAlta ? "alta (3,3 V)" : "baixa (0 V)")
-                LabeledContent("Solto, ela fica", value: !t.btnSoltoConhecido ? "aprendendo…"
-                               : (t.btnSoltoAlto ? "em cima (aperta para 0 V)" : "embaixo (aperta para 3,3 V)"))
-                LabeledContent("Toques contados", value: "\(tq) · duplos \(t.btnDuplos)")
-                if let n = t.fioToques {                      // ESP32 v10
-                    LabeledContent("Transistor no botão (pino 10)", value: Self.textoFio(t, n))
+                LabeledContent("Transistor no botão", value: Self.textoFio(t, n))
+                if !t.fioOk || t.fioFalhou || t.fioConferindo {
                     Button {
                         conv.testarFio()
                     } label: {
@@ -508,43 +456,27 @@ struct AjustesView: View {
                     }
                     .disabled(t.fioConferindo)
                 }
-                if let r = t.ipRegs {
-                    LabeledContent("0x00 controle", value: Self.hex(r.r00) + (r.r00 & 1 != 0 ? " · carga liberada" : " · carga bloqueada"))
-                    LabeledContent("0x02 tensão de carga", value: Self.hex(r.r02) + " · ≈ " + Fmt.n(Double(2500 + 10 * r.r02) / 1000, 2) + " V por célula")
-                    LabeledContent("0x03 corrente de carga", value: Self.hex(r.r03) + " · ≈ " + Fmt.n(Double(r.r03) / 10, 1) + " A")
-                    LabeledContent("0x0B saída", value: Self.hex(r.r0b) + (r.r0b & 0x80 != 0 ? " · liberada" : " · bloqueada"))
-                }
             } header: {
-                Text("Botão do conversor (diagnóstico)")
+                Text("Botão do conversor")
             } footer: {
-                Text(rodapeBotao(t))
+                Text(Self.rodapeBotao(t.fioOk))
             }
         }
     }
 
-    static func hex(_ v: Int) -> String { String(format: "0x%02X", v) }
+    static func rodapeBotao(_ ok: Bool) -> String {
+        if ok {
+            return "O ESP32 aperta o botão do conversor por um optoacoplador no pino 10, e a telinha confere cada toque. "
+                + "No botão: um toque liga a saída USB-C, dois toques desligam; o app acompanha em 1 ou 2 s."
+        }
+        return "Quem liga e desliga a USB-C é um optoacoplador no pino 10, em paralelo com o botão da placa principal. "
+            + "Toque em \"Testar o transistor\": se a telinha contar o toque, o controle aparece no Painel."
+    }
 
     static func textoFio(_ t: Telemetria, _ n: Int) -> String {
         if t.fioConferindo { return "conferindo…" }
-        if t.fioOk { return t.fioFalhou ? "a telinha não contou o último toque" : "funcionando · \(n) toques contados" }
+        if t.fioOk { return t.fioFalhou ? "a telinha não contou o último toque" : "funcionando" }
         return t.fioFalhou ? "o teste falhou: a telinha não contou o toque" : "ainda não testado"
-    }
-
-    private func rodapeBotao(_ t: Telemetria) -> String {
-        var s = "Toque no botão do conversor e veja \"Toques contados\" subir (de 0 a 15, depois recomeça). "
-        if t.fioToques != nil {
-            s += t.fioOk
-                ? "O ESP32 aperta o botão por um transistor no pino 10, e a telinha confere cada toque. "
-                : "Quem liga e desliga a USB-C é um transistor no pino 10, em paralelo com o botão da placa principal. "
-                  + "Depois de montar, toque em \"Testar o transistor\": se a telinha contar o toque, o controle aparece no Painel. "
-        }
-        if t.ipRegs != nil {
-            s += "Os registradores do chip de carga são só lidos, nunca escritos. O mapa deles não é oficial: "
-            s += "se o 0x02 der ~4,10 V por célula (onde este conversor para de carregar), o mapa bate com este chip."
-        } else if t.u2Versao == 35 {
-            s += "Os registradores aparecem com o chip de carga acordado (carregando ou alimentando)."
-        }
-        return s
     }
 
     private var rodapeGravacao: String {
@@ -579,71 +511,8 @@ struct AjustesView: View {
     private var sobre: some View {
         Section("Sobre") {
             Linha(rotulo: "Conexão", valor: conv.conexao.rotulo)
-            Linha(rotulo: "Pacotes recebidos", valor: "\(conv.pacotes)")
-            if let r = conv.tel?.u2Reinicios {
-                Linha(rotulo: "Telinha reiniciada pelo ESP32", valor: r == 1 ? "1 vez" : "\(r) vezes")
-            }
-            if let m = conv.tel?.u2MotivoReset {
-                Linha(rotulo: "Último reinício da telinha", valor: m)
-            }
-            if let q = conv.tel?.u2ReiniciosQuentes, q > 0 {
-                Linha(rotulo: "Reinícios sem perder a %", valor: "\(q)")
-            }
-            if let t = conv.tel, t.diag != nil {
-                Linha(rotulo: "Fio do pino 3 (SDA)",
-                      valor: t.fio3Agora ? "com atividade" : (t.fio3Visto ? "visto desde que ligou" : "nunca visto"))
-                Linha(rotulo: "Fio do pino 4 (SCL)",
-                      valor: t.fio4Agora ? "com atividade" : (t.fio4Visto ? "visto desde que ligou" : "nunca visto"))
-                Linha(rotulo: "Último sono", valor: Self.ultimoSono(t))
-                if t.sonoSemFiosVezes > 0 {
-                    Linha(rotulo: "Sonos sem os fios", valor: t.sonoSemFiosVezes >= 15 ? "15 ou mais" : "\(t.sonoSemFiosVezes)")
-                }
-            }
             Linha(rotulo: "Build", valor: "\(BuildInfo.run) · \(BuildInfo.commit)")
             Linha(rotulo: "Compilado em", valor: BuildInfo.date)
-        }
-    }
-}
-
-/// ESP32 v9.6: quanto tempo o ESP32 ficou acordado e dormindo. Ao sair do app guarda os contadores
-/// do último pacote; nos Ajustes mostra a diferença até agora.
-enum SonoESP32 {
-    private static let ud = UserDefaults.standard
-
-    static func guardar(_ t: Telemetria?, _ quando: Date?) {
-        guard let t, let a = t.segAcordado, let quando else { return }
-        ud.set(a, forKey: "sono.acordado")
-        ud.set(t.segDormindo, forKey: "sono.dormindo")
-        ud.set(quando.timeIntervalSince1970, forKey: "sono.quando")
-    }
-
-    static func desdeQueSaiu(_ t: Telemetria) -> (acordado: Int, dormindo: Int, quando: Date)? {
-        guard let a = t.segAcordado, ud.object(forKey: "sono.quando") != nil else { return nil }
-        let a0 = ud.integer(forKey: "sono.acordado"), d0 = ud.integer(forKey: "sono.dormindo")
-        guard a >= a0, t.segDormindo >= d0 else { return nil }       // o ESP32 recomeçou (bateria trocada)
-        return (a - a0, t.segDormindo - d0, Date(timeIntervalSince1970: ud.double(forKey: "sono.quando")))
-    }
-
-    static func quando(_ d: Date) -> String {
-        Calendar.current.isDateInToday(d) ? d.formatted(date: .omitted, time: .shortened)
-            : d.formatted(.dateTime.day().month(.abbreviated).hour().minute())
-    }
-
-    struct LinhaSono: View {
-        let titulo: String
-        let acordado: Int
-        let dormindo: Int
-
-        var body: some View {
-            let total = acordado + dormindo
-            VStack(alignment: .leading, spacing: 3) {
-                Text(titulo)
-                Text("Acordado \(Fmt.duracao(Double(acordado))) · dormindo \(Fmt.duracao(Double(dormindo)))"
-                     + (total > 0 ? " (\(acordado * 100 / total)% acordado)" : ""))
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-            }
         }
     }
 }

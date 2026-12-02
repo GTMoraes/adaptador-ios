@@ -156,12 +156,12 @@ struct PainelView: View {
     private func saidaUsbc(_ t: Telemetria) -> some View {
         let pedida = usbcPedida.flatMap { $0.ate > Date() && $0.ligada == t.usbcDesligada ? $0.ligada : nil }
         let ligada = pedida ?? !t.usbcDesligada
-        let esperando = pedida != nil || t.usbcOcupado
+        let esperando = pedida != nil || t.usbcOcupado      // v10.1: só o spinner; o botão trava só até o ESP32 responder
         let texto: String
         if t.usbcFalhou && pedida == nil {
             texto = "O toque no botão não fez efeito. Tente de novo ou use o botão do conversor."
         } else if !ligada {
-            texto = "Dois toques no botão do conversor ligam de novo. Desligada, o ESP32 não dorme."
+            texto = "Um toque no botão do conversor liga de novo. Desligada, o ESP32 não dorme."
         } else {
             texto = "Dois toques no botão do conversor também desligam."
         }
@@ -187,7 +187,7 @@ struct PainelView: View {
                     conv.definirUsbc(nova)
                 }))
                 .labelsHidden()
-                .disabled(esperando)
+                .disabled(pedida != nil)
         }
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 16).fill(Color(.secondarySystemBackground)))

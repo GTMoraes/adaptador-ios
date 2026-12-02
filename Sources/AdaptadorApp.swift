@@ -33,7 +33,6 @@ struct RaizView: View {
         .onChange(of: fase) { _, nova in
             AtividadeAoVivo.shared.appFicouAtivo(nova == .active)
             if nova == .active { conv.voltouAoApp() }
-            if nova == .background { SonoESP32.guardar(conv.tel, conv.ultimoPacote) }   // ESP32 v9.6
         }
         .task {
             AtividadeAoVivo.shared.appFicouAtivo(fase == .active)
