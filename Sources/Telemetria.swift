@@ -113,6 +113,10 @@ struct Telemetria: Equatable {
     /// Registradores do IP2366 lidos pelo U2 v3.5 (só leitura): 0x00, 0x02, 0x03, 0x0B; nil = não lidos.
     var ipRegs: RegsIP? = nil
     var esp32v98: Bool { btnToques != nil }
+    /// ESP32 v9.9: fio do pino 10 no botão da placa principal (quem aperta o botão de verdade).
+    var fioToques: Int? = nil
+    var fioOk = false
+    var fioAlto = false
     var usbcControle: Bool { usbcModo != nil && usbcU2Aperta }
     var usbcDesligada: Bool { usbcModo == 2 }
     var tlsDiagnostico: String? {
@@ -464,6 +468,11 @@ struct Telemetria: Equatable {
             t.btnSoltoAlto = d & 4 != 0
             t.btnEmpurrou = d & 8 != 0
             if d & 16 != 0 { t.ipRegs = RegsIP(r00: Int(b[141]), r02: Int(b[142]), r03: Int(b[143]), r0b: Int(b[144])) }
+        }
+        if b.count >= 146 {                               // ESP32 v9.9: fio no botão
+            t.fioToques = Int(b[145] & 15)
+            t.fioOk = b[145] & 16 != 0
+            t.fioAlto = b[145] & 32 != 0
         }
         return t
     }

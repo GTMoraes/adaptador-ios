@@ -495,6 +495,9 @@ struct AjustesView: View {
                 LabeledContent("Solto, ela fica", value: !t.btnSoltoConhecido ? "aprendendo…"
                                : (t.btnSoltoAlto ? "em cima (aperta para 0 V)" : "embaixo (aperta para 3,3 V)"))
                 LabeledContent("Toques contados", value: "\(tq) · duplos \(t.btnDuplos)")
+                if let n = t.fioToques {                      // ESP32 v9.9
+                    LabeledContent("Fio no botão (pino 10)", value: t.fioOk ? "funcionando · \(n) toques vistos" : "ainda não visto")
+                }
                 if let r = t.ipRegs {
                     LabeledContent("0x00 controle", value: Self.hex(r.r00) + (r.r00 & 1 != 0 ? " · carga liberada" : " · carga bloqueada"))
                     LabeledContent("0x02 tensão de carga", value: Self.hex(r.r02) + " · ≈ " + Fmt.n(Double(2500 + 10 * r.r02) / 1000, 2) + " V por célula")
@@ -512,8 +515,13 @@ struct AjustesView: View {
     static func hex(_ v: Int) -> String { String(format: "0x%02X", v) }
 
     private func rodapeBotao(_ t: Telemetria) -> String {
-        var s = "O U2 v3.5 aprende como a linha fica com o botão solto e, para apertar, leva para o lado contrário. "
-        s += "Toque no botão do conversor e veja \"Toques contados\" subir (de 0 a 15, depois recomeça). "
+        var s = "Toque no botão do conversor e veja \"Toques contados\" subir (de 0 a 15, depois recomeça). "
+        if t.fioToques != nil {
+            s += t.fioOk
+                ? "O ESP32 aperta o botão pelo fio do pino 10 (o U2 sozinho só alcança a telinha). "
+                : "Quem liga e desliga a USB-C é o fio do pino 10 no botão da placa principal: depois de soldar, "
+                  + "aperte o botão do conversor uma vez e o controle aparece no Painel. "
+        }
         if t.ipRegs != nil {
             s += "Os registradores do chip de carga são só lidos, nunca escritos. O mapa deles não é oficial: "
             s += "se o 0x02 der ~4,10 V por célula (onde este conversor para de carregar), o mapa bate com este chip."
