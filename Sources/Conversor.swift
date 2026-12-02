@@ -388,6 +388,11 @@ final class Conversor: NSObject, ObservableObject {
         enviarBytes([0x4C, ligada ? 1 : 0])
     }
 
+    /// ESP32 v10: um toque pelo transistor do pino 10; a telinha tem que contar (confirma a montagem).
+    func testarFio() {
+        enviarBytes([0x4C, 2])
+    }
+
     private func enviarBytes(_ b: [UInt8]) {
         if !escreve(Data(b)) { erro = "Sem conexão com o conversor." }
     }

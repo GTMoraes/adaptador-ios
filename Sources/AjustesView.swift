@@ -495,8 +495,18 @@ struct AjustesView: View {
                 LabeledContent("Solto, ela fica", value: !t.btnSoltoConhecido ? "aprendendo…"
                                : (t.btnSoltoAlto ? "em cima (aperta para 0 V)" : "embaixo (aperta para 3,3 V)"))
                 LabeledContent("Toques contados", value: "\(tq) · duplos \(t.btnDuplos)")
-                if let n = t.fioToques {                      // ESP32 v9.9
-                    LabeledContent("Fio no botão (pino 10)", value: t.fioOk ? "funcionando · \(n) toques vistos" : "ainda não visto")
+                if let n = t.fioToques {                      // ESP32 v10
+                    LabeledContent("Transistor no botão (pino 10)", value: Self.textoFio(t, n))
+                    Button {
+                        conv.testarFio()
+                    } label: {
+                        HStack {
+                            Text("Testar o transistor (um toque)")
+                            Spacer()
+                            if t.fioConferindo { ProgressView() }
+                        }
+                    }
+                    .disabled(t.fioConferindo)
                 }
                 if let r = t.ipRegs {
                     LabeledContent("0x00 controle", value: Self.hex(r.r00) + (r.r00 & 1 != 0 ? " · carga liberada" : " · carga bloqueada"))
@@ -514,13 +524,19 @@ struct AjustesView: View {
 
     static func hex(_ v: Int) -> String { String(format: "0x%02X", v) }
 
+    static func textoFio(_ t: Telemetria, _ n: Int) -> String {
+        if t.fioConferindo { return "conferindo…" }
+        if t.fioOk { return t.fioFalhou ? "a telinha não contou o último toque" : "funcionando · \(n) toques contados" }
+        return t.fioFalhou ? "o teste falhou: a telinha não contou o toque" : "ainda não testado"
+    }
+
     private func rodapeBotao(_ t: Telemetria) -> String {
         var s = "Toque no botão do conversor e veja \"Toques contados\" subir (de 0 a 15, depois recomeça). "
         if t.fioToques != nil {
             s += t.fioOk
-                ? "O ESP32 aperta o botão pelo fio do pino 10 (o U2 sozinho só alcança a telinha). "
-                : "Quem liga e desliga a USB-C é o fio do pino 10 no botão da placa principal: depois de soldar, "
-                  + "aperte o botão do conversor uma vez e o controle aparece no Painel. "
+                ? "O ESP32 aperta o botão por um transistor no pino 10, e a telinha confere cada toque. "
+                : "Quem liga e desliga a USB-C é um transistor no pino 10, em paralelo com o botão da placa principal. "
+                  + "Depois de montar, toque em \"Testar o transistor\": se a telinha contar o toque, o controle aparece no Painel. "
         }
         if t.ipRegs != nil {
             s += "Os registradores do chip de carga são só lidos, nunca escritos. O mapa deles não é oficial: "
