@@ -23,6 +23,13 @@ struct PainelView: View {
                             cartaoUsbc(t)
                         }
                         if t.usbcControle { saidaUsbc(t) }
+                        else if t.esp32v98 && t.u2Versao == 34 {
+                            Text("Para ligar e desligar a saída USB-C pelo app: Ajustes › Gravação do firmware do U2 › "
+                                 + "Atualizar o U2 para a v3.5.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                         if t.usbaV != nil { cartaoUsbA(t) }
                         cartaoEficiencia(t)
                         GraficoPainelView(g: grafico, temUsbA: t.usbaV != nil)

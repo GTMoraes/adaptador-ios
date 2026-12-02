@@ -103,6 +103,16 @@ struct Telemetria: Equatable {
     /// Minutos até o ESP32 dormir se nada mudar; 0xFE não dorme (USB-C desligada), 0xFF acordado por outro motivo.
     var sonoEmMinRaw: Int? = nil
     var esp32v97: Bool { usbcModo != nil }
+    /// ESP32 v9.8: toques de verdade no botão contados pelo U2 (0-15, recomeçam) e diagnóstico da linha.
+    var btnToques: Int? = nil
+    var btnDuplos = 0
+    var btnLinhaAlta = false
+    var btnSoltoConhecido = false
+    var btnSoltoAlto = false
+    var btnEmpurrou = false
+    /// Registradores do IP2366 lidos pelo U2 v3.5 (só leitura): 0x00, 0x02, 0x03, 0x0B; nil = não lidos.
+    var ipRegs: RegsIP? = nil
+    var esp32v98: Bool { btnToques != nil }
     var usbcControle: Bool { usbcModo != nil && usbcU2Aperta }
     var usbcDesligada: Bool { usbcModo == 2 }
     var tlsDiagnostico: String? {
@@ -445,8 +455,23 @@ struct Telemetria: Equatable {
             t.usbcOcupado = u & 16 != 0
             t.sonoEmMinRaw = Int(b[138])
         }
+        if b.count >= 145 {                               // ESP32 v9.8: botão e registradores
+            t.btnToques = Int(b[139] & 15)
+            t.btnDuplos = Int(b[139] >> 4)
+            let d = Int(b[140])
+            t.btnLinhaAlta = d & 1 != 0
+            t.btnSoltoConhecido = d & 2 != 0
+            t.btnSoltoAlto = d & 4 != 0
+            t.btnEmpurrou = d & 8 != 0
+            if d & 16 != 0 { t.ipRegs = RegsIP(r00: Int(b[141]), r02: Int(b[142]), r03: Int(b[143]), r0b: Int(b[144])) }
+        }
         return t
     }
+}
+
+/// ESP32 v9.8 + U2 v3.5: registradores do IP2366 (só leitura): controle, tensão e corrente de carga, saída.
+struct RegsIP: Equatable {
+    let r00: Int, r02: Int, r03: Int, r0b: Int
 }
 
 enum EstadoConversor {

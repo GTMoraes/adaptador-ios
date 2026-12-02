@@ -24,6 +24,7 @@ struct AjustesView: View {
                 liveActivity
                 telinhaESP32
                 checagem
+                botaoConversor
                 registro
                 gravacao
                 atualizacaoESP32
@@ -437,15 +438,15 @@ struct AjustesView: View {
                           systemImage: t.u2Grava < 0x80 ? "checkmark.circle" : "exclamationmark.triangle")
                         .foregroundStyle(t.u2Grava < 0x80 ? Color.green : Color.orange)
                 }
-                // o ESP32 v9.7 traz o U2 v3.4 (e a v3.3 para voltar); o v8-v9.6, a v3.3 (e a v3.2)
-                let nova = t.esp32v97 ? "v3.4" : "v3.3", anterior = t.esp32v97 ? "v3.3" : "v3.2"
-                if t.u2Versao != (t.esp32v97 ? 34 : 33) {
-                    Button(t.u2Versao == nil ? "Gravar o U2 \(nova) (recuperar)" : "Atualizar o U2 para a \(nova)") {
+                // cada ESP32 traz um U2 novo e o anterior (para voltar)
+                let v = Self.versoesU2(t)
+                if t.u2Versao != v.alvo {
+                    Button(t.u2Versao == nil ? "Gravar o U2 \(v.nova) (recuperar)" : "Atualizar o U2 para a \(v.nova)") {
                         confirmarU2Nova = true
                     }
                     .disabled((1...4).contains(t.u2Grava))
                 } else {
-                    Button("Voltar o U2 para a \(anterior)", role: .destructive) { confirmarU2Volta = true }
+                    Button("Voltar o U2 para a \(v.anterior)", role: .destructive) { confirmarU2Volta = true }
                         .disabled((1...4).contains(t.u2Grava))
                 }
             }
@@ -461,27 +462,73 @@ struct AjustesView: View {
         } footer: {
             Text(rodapeGravacao)
         }
-        .confirmationDialog(conv.tel?.esp32v97 == true ? "Atualizar o U2 para a v3.4?" : "Atualizar o U2 para a v3.3?",
+        .confirmationDialog("Atualizar o U2 para a \(conv.tel.map { Self.versoesU2($0).nova } ?? "nova versão")?",
                             isPresented: $confirmarU2Nova, titleVisibility: .visible) {
             Button("Gravar") { conv.enviar(.gravarU2Nova) }
         } message: {
             Text(textoGravarU2)
         }
-        .confirmationDialog(conv.tel?.esp32v97 == true ? "Voltar o U2 para a v3.3?" : "Voltar o U2 para a v3.2?",
+        .confirmationDialog("Voltar o U2 para a \(conv.tel.map { Self.versoesU2($0).anterior } ?? "versão anterior")?",
                             isPresented: $confirmarU2Volta, titleVisibility: .visible) {
             Button("Voltar", role: .destructive) { conv.enviar(.voltarU2) }
         } message: {
-            Text(conv.tel?.esp32v97 == true
+            Text(conv.tel?.esp32v98 == true
+                 ? "Sai o controle da saída USB-C pelo app e a leitura dos registradores. Dá para gravar a v3.5 de novo depois."
+                 : conv.tel?.esp32v97 == true
                  ? "Sai o controle da saída USB-C pelo app. Dá para gravar a v3.4 de novo depois."
                  : "Sai a ventoinha manual e a % pela energia na tela do conversor. Dá para gravar a v3.3 de novo depois.")
         }
     }
 
+    /// O U2 que este ESP32 grava e o anterior (para voltar).
+    static func versoesU2(_ t: Telemetria) -> (alvo: Int, nova: String, anterior: String) {
+        if t.esp32v98 { return (35, "v3.5", "v3.4") }
+        if t.esp32v97 { return (34, "v3.4", "v3.3") }
+        return (33, "v3.3", "v3.2")
+    }
+
+    /// v9.8: diagnóstico do botão do conversor e os registradores do chip de carga (só leitura).
+    @ViewBuilder private var botaoConversor: some View {
+        if let t = conv.tel, let tq = t.btnToques {
+            Section {
+                LabeledContent("Linha do botão agora", value: t.btnLinhaAlta ? "alta (3,3 V)" : "baixa (0 V)")
+                LabeledContent("Solto, ela fica", value: !t.btnSoltoConhecido ? "aprendendo…"
+                               : (t.btnSoltoAlto ? "em cima (aperta para 0 V)" : "embaixo (aperta para 3,3 V)"))
+                LabeledContent("Toques contados", value: "\(tq) · duplos \(t.btnDuplos)")
+                if let r = t.ipRegs {
+                    LabeledContent("0x00 controle", value: Self.hex(r.r00) + (r.r00 & 1 != 0 ? " · carga liberada" : " · carga bloqueada"))
+                    LabeledContent("0x02 tensão de carga", value: Self.hex(r.r02) + " · ≈ " + Fmt.n(Double(2500 + 10 * r.r02) / 1000, 2) + " V por célula")
+                    LabeledContent("0x03 corrente de carga", value: Self.hex(r.r03) + " · ≈ " + Fmt.n(Double(r.r03) / 10, 1) + " A")
+                    LabeledContent("0x0B saída", value: Self.hex(r.r0b) + (r.r0b & 0x80 != 0 ? " · liberada" : " · bloqueada"))
+                }
+            } header: {
+                Text("Botão do conversor (diagnóstico)")
+            } footer: {
+                Text(rodapeBotao(t))
+            }
+        }
+    }
+
+    static func hex(_ v: Int) -> String { String(format: "0x%02X", v) }
+
+    private func rodapeBotao(_ t: Telemetria) -> String {
+        var s = "O U2 v3.5 aprende como a linha fica com o botão solto e, para apertar, leva para o lado contrário. "
+        s += "Toque no botão do conversor e veja \"Toques contados\" subir (de 0 a 15, depois recomeça). "
+        if t.ipRegs != nil {
+            s += "Os registradores do chip de carga são só lidos, nunca escritos. O mapa deles não é oficial: "
+            s += "se o 0x02 der ~4,10 V por célula (onde este conversor para de carregar), o mapa bate com este chip."
+        } else if t.u2Versao == 35 {
+            s += "Os registradores aparecem com o chip de carga acordado (carregando ou alimentando)."
+        }
+        return s
+    }
+
     private var rodapeGravacao: String {
         var s = conv.tel?.esp32v97 == true ? "O ESP32 grava" : "O ESP32 v8 grava"
         s += " o U2 pelos mesmos fios, sem o Pico, em poucos segundos. Ele só grava se o U2 estiver "
-        if conv.tel?.esp32v97 == true {
-            s += "na v3.3 ou na v3.4 (os arquivos das duas e o backup do original ficam no PC). "
+        if let t = conv.tel, t.esp32v97 {
+            let v = Self.versoesU2(t)
+            s += "na \(v.anterior) ou na \(v.nova) (os arquivos das duas e o backup do original ficam no PC). "
         } else {
             s += "na v3.2 ou na v3.3 (o backup é o arquivo da v3.2 no PC). "
         }
@@ -494,7 +541,10 @@ struct AjustesView: View {
         var s = "O ESP32 grava pelo SWD, em uns 5 s. A telinha do conversor congela durante a gravação e depois "
         s += "reinicia (a % e os contadores do U2 recomeçam); o conversor continua carregando e alimentando. "
         s += "Não tire a bateria nesse meio tempo. "
-        if conv.tel?.esp32v97 == true {
+        if conv.tel?.esp32v98 == true {
+            s += "A v3.5 aperta o botão do conversor para o lado certo (ligar e desligar a saída USB-C pelo app), "
+            s += "conta os toques nele e lê, só lendo, os registradores do chip de carga."
+        } else if conv.tel?.esp32v97 == true {
             s += "A v3.4 deixa o ESP32 apertar o botão do conversor (ligar e desligar a saída USB-C pelo app) e conta os toques nele."
         } else {
             s += "A v3.3 traz a ventoinha manual e a % pela energia na tela do conversor."
