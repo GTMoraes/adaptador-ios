@@ -388,9 +388,11 @@ final class Conversor: NSObject, ObservableObject {
         enviarBytes([0x4C, ligada ? 1 : 0])
     }
 
-    /// ESP32 v10.2: desliga e liga de novo a USB-C (um comando só; o ESP32 dá os toques: dois, 1,5 s, um).
+    /// ESP32 v10.2: desliga e liga de novo a USB-C (um comando só; o ESP32 dá os toques).
+    /// v10.3: dois toques curtos, a pausa escolhida em Ajustes (padrão 250 ms) e um toque, como na mão.
     func reiniciarUsbc() {
-        enviarBytes([0x4C, 3])
+        let ms = UserDefaults.standard.object(forKey: "pausaReliga") as? Int ?? 250
+        enviarBytes([0x4C, 3, UInt8(max(10, min(100, ms / 10)))])
     }
 
     /// ESP32 v10: um toque pelo transistor do pino 10; a telinha tem que contar (confirma a montagem).

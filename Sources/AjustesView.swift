@@ -5,6 +5,7 @@ struct AjustesView: View {
     @EnvironmentObject var ativ: AtividadeAoVivo
     @Environment(\.scenePhase) private var fase
     @State private var confirmarZerar = false
+    @AppStorage("pausaReliga") private var pausaReliga = 250   // v10.3: pausa do ↻ (desligar e ligar)
     @State private var confirmarReinicio = false
     @State private var confirmarAtualizacao = false
     @State private var ventPendente: (modo: Int, ate: Date)?
@@ -456,6 +457,11 @@ struct AjustesView: View {
                     }
                     .disabled(t.fioConferindo)
                 }
+                if t.usbcReinicia {                                 // ESP32 v10.2+
+                    Picker("Pausa do ↻ (desligar e ligar)", selection: $pausaReliga) {
+                        ForEach([150, 200, 250, 350, 500, 800], id: \.self) { Text("\($0) ms").tag($0) }
+                    }
+                }
             } header: {
                 Text("Botão do conversor")
             } footer: {
@@ -467,7 +473,8 @@ struct AjustesView: View {
     static func rodapeBotao(_ ok: Bool) -> String {
         if ok {
             return "O ESP32 aperta o botão do conversor por um optoacoplador no pino 10, e a telinha confere cada toque. "
-                + "No botão: um toque liga a saída USB-C, dois toques desligam; o app acompanha em 1 ou 2 s."
+                + "No botão: um toque liga a saída USB-C, dois toques desligam; o app acompanha em 1 ou 2 s. "
+                + "O ↻ do Painel dá dois toques, espera a pausa e dá mais um: se a luz não trocar de cor, diminua a pausa."
         }
         return "Quem liga e desliga a USB-C é um optoacoplador no pino 10, em paralelo com o botão da placa principal. "
             + "Toque em \"Testar o transistor\": se a telinha contar o toque, o controle aparece no Painel."
