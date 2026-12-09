@@ -163,7 +163,9 @@ struct PainelView: View {
         } else if !ligada {
             texto = "Um toque no botão do conversor liga de novo. Desligada, o ESP32 não dorme."
         } else {
-            texto = "Dois toques no botão do conversor também desligam."
+            texto = t.usbcReinicia
+                ? "↻ desliga e liga de novo. Dois toques no botão do conversor também desligam."
+                : "Dois toques no botão do conversor também desligam."
         }
         return HStack(spacing: 12) {
             Image(systemName: ligada ? "powerplug.fill" : "powerplug")
@@ -180,6 +182,19 @@ struct PainelView: View {
             }
             Spacer(minLength: 4)
             if esperando { ProgressView() }
+            if t.usbcReinicia && ligada && pedida == nil {           // v10.2
+                Button {
+                    conv.reiniciarUsbc()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.body.weight(.semibold))
+                        .frame(width: 34, height: 34)
+                }
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.circle)
+                .disabled(t.usbcOcupado)
+                .accessibilityLabel("Desligar e ligar de novo")
+            }
             Toggle("Saída USB-C", isOn: Binding(
                 get: { ligada },
                 set: { nova in

@@ -119,6 +119,8 @@ struct Telemetria: Equatable {
     var fioOk = false
     var fioFalhou = false
     var fioConferindo = false
+    /// ESP32 v10.2: aceita o "desligar e ligar" (4C 03); bit 7 do byte 145.
+    var usbcReinicia = false
     var usbcControle: Bool { usbcModo != nil && usbcU2Aperta }
     var usbcDesligada: Bool { usbcModo == 2 }
     var tlsDiagnostico: String? {
@@ -476,6 +478,7 @@ struct Telemetria: Equatable {
             t.fioOk = b[145] & 16 != 0
             t.fioFalhou = b[145] & 32 != 0
             t.fioConferindo = b[145] & 64 != 0
+            t.usbcReinicia = b[145] & 128 != 0
         }
         return t
     }
