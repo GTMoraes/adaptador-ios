@@ -137,12 +137,12 @@ final class Conversor: NSObject, ObservableObject {
     private var remotoVistoEm: Date?
     private var vigiaRemoto: Task<Void, Never>?
     @Published var usarInternet: Bool = UserDefaults.standard.object(forKey: "usarInternet") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(usarInternet, forKey: "usarInternet"); avaliaRemoto() }
+        didSet { UserDefaults.standard.set(usarInternet, forKey: "usarInternet"); avaliaRemoto(); avisaRelogio() }
     }
     /// v9.2: o site do adaptador (o Worker); o app lê /estado e manda /cmd por https.
     static let sitePadrao = "https://batt.frx9.com"
     @Published var siteURL: String = UserDefaults.standard.string(forKey: "siteURL") ?? Conversor.sitePadrao {
-        didSet { UserDefaults.standard.set(siteURL, forKey: "siteURL") }
+        didSet { UserDefaults.standard.set(siteURL, forKey: "siteURL"); avisaRelogio() }
     }
     /// v9.1: para onde o adaptador manda (o Worker; http simples, assinado com a chave).
     static let enderecoAdaptadorPadrao = "http://batt.frx9.com/e"
@@ -158,9 +158,12 @@ final class Conversor: NSObject, ObservableObject {
     private var conexaoBLE: Conexao = .procurando
     private var bleCaiuEm: Date? = Date()
     private var remotoTentouEm: Date?
-    private var emPrimeiroPlano = true
+    /// Acordado pelo relógio, o app roda sem tela: não fica lendo o servidor sem parar.
+    private var emPrimeiroPlano = UIApplication.shared.applicationState != .background
     var wifiEnviadaEm: Date?
     @Published private(set) var tel: Telemetria?
+    /// O último pacote como chegou do ESP32, para repassar ao relógio.
+    private(set) var pacoteBruto: Data?
     @Published private(set) var ultimoPacote: Date?
     @Published private(set) var historico: [Amostra] = []
     @Published private(set) var pacotes = 0
@@ -178,6 +181,12 @@ final class Conversor: NSObject, ObservableObject {
     @Published private(set) var teste: TesteCapacidade?
     @Published private(set) var resultados: [ResultadoCapacidade] = []
 
+    /// AppNovo.swift: buscando no servidor o que um app recém-instalado não tem.
+    @Published var completandoHistorico = false
+    @Published var trazendoBaterias = false
+    /// Quando este processo começou (acordado pelo relógio, o Bluetooth leva ~1 s para conectar).
+    let nasceu = Date()
+
     /// Capacidade nominal da bateria (Ah), usada nas estimativas se não houver medida.
     @Published var nominalAh: Double = UserDefaults.standard.object(forKey: "nominalAh") as? Double ?? 4.0 {
         didSet { UserDefaults.standard.set(nominalAh, forKey: "nominalAh"); enviarCapacidade() }
@@ -192,15 +201,19 @@ final class Conversor: NSObject, ObservableObject {
     /// Baterias (perfis). A primeira vez, vem das escolhas antigas (nominal e medida) + uma de 2 Ah.
     @Published var perfis: [PerfilBateria] = Conversor.perfisSalvos() {
         didSet {
+            perfisProntos = true
             if let d = try? JSONEncoder().encode(perfis) { UserDefaults.standard.set(d, forKey: "perfisBateria") }
-            if perfis != oldValue { enviarPerfis() }
+            if perfis != oldValue { enviarPerfis(); avisaRelogio() }
         }
     }
+    /// App recém-instalado: `perfis` é a lista de fábrica e não pode ir ao ESP32, porque apagaria a que está nele.
+    /// Vira true quando a lista vem do adaptador (`trazBaterias`) ou quando você mexe nela.
+    @Published private(set) var perfisProntos = UserDefaults.standard.data(forKey: "perfisBateria") != nil
     /// Bateria escolhida à mão; nil = detectar sozinho (ESP32 v8).
     @Published var perfilFixo: Int? = Conversor.perfilFixoSalvo() {
         didSet {
             UserDefaults.standard.set(perfilFixo ?? -1, forKey: "perfilFixo")
-            if perfilFixo != oldValue { enviarPerfis() }
+            if perfilFixo != oldValue { perfisProntos = true; enviarPerfis() }
         }
     }
     @Published var avisos: Bool = UserDefaults.standard.object(forKey: "avisos") as? Bool ?? true {
@@ -511,8 +524,10 @@ final class Conversor: NSObject, ObservableObject {
     // MARK: Estimativas
 
     /// A bateria em uso: a que o ESP32 v8 informa (escolhida ou detectada); sem ele, a escolhida aqui.
-    var perfilEmUso: PerfilBateria? {
-        if let t = tel, t.esp32v8, let id = t.perfilId, let p = perfis.first(where: { $0.id == id }) { return p }
+    var perfilEmUso: PerfilBateria? { perfil(de: tel) }
+
+    func perfil(de t: Telemetria?) -> PerfilBateria? {
+        if let t, t.esp32v8, let id = t.perfilId, let p = perfis.first(where: { $0.id == id }) { return p }
         if let f = perfilFixo, let p = perfis.first(where: { $0.id == f }) { return p }
         return perfis.first
     }
@@ -524,7 +539,7 @@ final class Conversor: NSObject, ObservableObject {
     /// Manda a tabela de baterias e a escolha ao ESP32 v8 (`44 N [id Wh Wh mΩ mΩ]×N`, `45 ID`/`45 FF`)
     /// e a capacidade da escolhida ao ESP32 antigo (`40`).
     func enviarPerfis() {
-        guard bleConectado || remoto.estado == .conectado else { return }
+        guard perfisProntos, bleConectado || remoto.estado == .conectado else { return }
         var b: [UInt8] = [0x44, UInt8(min(8, perfis.count))]
         for x in perfis.prefix(8) {
             let wh = UInt16(max(1, min(65535, x.capacidadeWh.rounded())))
@@ -543,7 +558,7 @@ final class Conversor: NSObject, ObservableObject {
 
     /// Aprende a resistência da bateria escolhida à mão (ou confirmada pela capacidade estimada).
     private func aprendeResistencia(_ t: Telemetria) {
-        guard t.esp32v8, let r = t.rMohm, t.rAmostras >= 3, let id = t.perfilId,
+        guard perfisProntos, t.esp32v8, let r = t.rMohm, t.rAmostras >= 3, let id = t.perfilId,
               let i = perfis.firstIndex(where: { $0.id == id }) else { return }
         let confirmada = perfilFixo == id || (t.capEstAh.map { abs(log($0 / perfis[i].nominalAh)) < 0.25 } ?? false)
         guard confirmada else { return }
@@ -563,12 +578,8 @@ final class Conversor: NSObject, ObservableObject {
 
     /// Energia restante (Wh) e tempo estimado (descarregando: até acabar; carregando: até encher).
     func estimativa() -> (restanteWh: Double, tempo: TimeInterval?)? {
-        guard let t = tel, t.socValida else { return nil }
-        let restante = t.restanteWh ?? capacidadeWh * t.soc / 100     // ESP32 v8: pela energia
-        let p = potenciaMedia(ultimos: 60)       // líquida: carregando com a USB-A, o que sobra
-        if t.carregando { return (restante, p > 1 ? max(0, capacidadeWh - restante) / p * 3600 : nil) }
-        if t.descarregando, p < -1 { return (restante, restante / -p * 3600) }
-        return (restante, nil)
+        // a média é líquida: carregando com a USB-A, o que sobra
+        tel?.estimativa(capacidadeWh: capacidadeWh, potencia: potenciaMedia(ultimos: 60))
     }
 
     // MARK: Teste de capacidade
@@ -776,7 +787,7 @@ final class Conversor: NSObject, ObservableObject {
     /// Procura no histórico do ESP32 descargas completas (começou cheia, terminou com o conversor cortando)
     /// e põe a energia que saiu na média da bateria (as últimas 5). Cada descarga entra uma vez só.
     func aprendeCapacidadePeloHistorico() {
-        guard aprenderCapacidade else { return }
+        guard aprenderCapacidade, perfisProntos else { return }
         let chave = "sessoesAprendidas"
         var vistas = Set(UserDefaults.standard.stringArray(forKey: chave) ?? [])
         var mudou = false
@@ -888,6 +899,10 @@ final class Conversor: NSObject, ObservableObject {
     }
 
     func voltouAoApp() {
+        emPrimeiroPlano = true
+        // o relógio está com o adaptador: com o app do iPhone aberto, a vez é do iPhone
+        if !bleConectado, central.state == .poweredOn { PonteRelogio.shared.pedirParaSoltar() }
+        completaAppNovo()
         verificaSilencio()
         atualizaTelaAcesa()
         conferePermissao()
@@ -919,6 +934,7 @@ final class Conversor: NSObject, ObservableObject {
         }
         erro = nil
         tel = t
+        pacoteBruto = d
         if bleConectado { statusRemoto = nil }
         verificaWifi(t)
         if let b = t.histUltimo { Historico.shared.verificaNovo(b) }
@@ -1019,6 +1035,9 @@ final class Conversor: NSObject, ObservableObject {
     private func cancelaAvisoDeConexao() {
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["conexao"])
     }
+
+    /// O relógio está ligado no adaptador: o iPhone não está sem notícia dele.
+    func relogioAssumiu() { cancelaAvisoDeConexao() }
 
     // MARK: Internet (v9)
 
@@ -1128,6 +1147,7 @@ final class Conversor: NSObject, ObservableObject {
         let maior = (h["maior"] as? NSNumber)?.uint32Value ?? 0
         let menor = (h["menor"] as? NSNumber)?.uint32Value ?? 1
         guard !buscandoHist, maior > hs.ultimoSeq else { return }
+        if hs.ultimoSeq == 0, !historicoCompleto { completaHistorico(); return }     // app novo: tudo o que o servidor tem
         buscandoHist = true
         Task { @MainActor [weak self] in
             defer { self?.buscandoHist = false }
@@ -1172,6 +1192,7 @@ final class Conversor: NSObject, ObservableObject {
             // retido: o último estado guardado no broker (pode ser antigo). Só mostra; não entra
             // no gráfico, nos avisos nem no teste de capacidade.
             tel = t
+            pacoteBruto = d
             dormindo = t.vaiDormir
         }
     }

@@ -14,7 +14,7 @@ typealias EstadoLA = AdaptadorAtributos.ContentState
 struct AdaptadorLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: AdaptadorAtributos.self) { context in
-            CartaoBloqueio(context: context)
+            Conteudo(context: context)
                 .activityBackgroundTint(Color.black.opacity(0.55))
                 .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
@@ -60,6 +60,17 @@ struct AdaptadorLiveActivity: Widget {
             }
             .keylineTint(Visual.cor(context.state))
         }
+        // sem isto, o relógio mostra só as duas pontas da ilha (potência e hora em que acaba)
+        .supplementalActivityFamilies([.small])
+    }
+}
+
+/// O iPhone usa o cartão inteiro; o Smart Stack do relógio (e o CarPlay), o pequeno.
+private struct Conteudo: View {
+    @Environment(\.activityFamily) private var familia
+    let context: ActivityViewContext<AdaptadorAtributos>
+    var body: some View {
+        if familia == .small { CartaoRelogio(context: context) } else { CartaoBloqueio(context: context) }
     }
 }
 
@@ -237,6 +248,65 @@ private struct CartaoBloqueio: View {
     }
 }
 
+// MARK: - Relógio (Smart Stack)
+
+/// A % num anel; ao lado, a potência, V e A da porta, os Wh da sessão e quando acaba.
+private struct CartaoRelogio: View {
+    let context: ActivityViewContext<AdaptadorAtributos>
+    var body: some View {
+        let s = context.state
+        let ativo = s.estado == AdaptadorAtributos.alimentando || s.estado == AdaptadorAtributos.carregando
+        HStack(spacing: 10) {
+            ZStack {
+                Circle().stroke(Visual.cor(s).opacity(0.28), lineWidth: 5)
+                Circle()
+                    .trim(from: 0, to: F.fracao(s))
+                    .stroke(Visual.cor(s), style: StrokeStyle(lineWidth: 5, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                Text(F.soc(s))
+                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .padding(.horizontal, 6)
+            }
+            .frame(width: 48, height: 48)
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 4) {
+                    Image(systemName: Visual.icone(s)).foregroundStyle(Visual.cor(s))
+                    Text(ativo ? F.w(s.pUsbc) : Visual.rotulo(s)).monospacedDigit()
+                }
+                .font(.system(.headline, design: .rounded))
+                if ativo {
+                    Text("\(F.v(s.vUsbc)) · \(F.a(s.iUsbc))")
+                        .font(.footnote)
+                        .monospacedDigit()
+                    HStack(spacing: 3) {
+                        Text(F.wh(s.energiaSessao)).monospacedDigit()
+                        if context.isStale {
+                            Text("·")
+                            Image(systemName: "clock")
+                            Text(s.atualizado, style: .time)
+                        } else if Visual.mostraFim(s), let fim = s.fim {
+                            Text("· \(Visual.rotuloFim(s))")
+                            Text(fim, style: .time)
+                        }
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                } else if let r = s.resumo {
+                    Text(r).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                } else {
+                    Text("bateria em \(F.v(s.vBat))").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            .minimumScaleFactor(0.75)
+            Spacer(minLength: 0)
+        }
+        .lineLimit(1)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+    }
+}
+
 // MARK: - Utilitários
 
 private struct Bloco: View {
@@ -307,8 +377,9 @@ private enum F {
     static func pct(_ x: Double) -> String { n(x, 0) + "%" }
     static func soc(_ s: EstadoLA) -> String { s.socValida ? pct(s.soc) : "--" }
     static func fracao(_ s: EstadoLA) -> Double { s.socValida ? min(max(s.soc / 100, 0), 1) : 0 }
+    static func wh(_ x: Double) -> String { n(x, x >= 10 ? 1 : 2) + " Wh" }
     static func energia(_ s: EstadoLA) -> String {
-        let wh = n(s.energiaSessao, s.energiaSessao >= 10 ? 1 : 2) + " Wh"
+        let wh = wh(s.energiaSessao)
         return s.estado == AdaptadorAtributos.carregando ? "\(wh) recebidos" : "\(wh) entregues"
     }
 }

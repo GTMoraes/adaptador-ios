@@ -196,6 +196,13 @@ enum Chaveiro {
         }
         return d
     }
+    /// Guarda uma chave copiada de outro lugar. false: não são 64 caracteres hexadecimais.
+    static func guardaChaveAdaptador(_ texto: String) -> Bool {
+        let h = texto.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard Nuvem.bytes(h) != nil else { return false }
+        grava("chaveAdaptador", h)
+        return true
+    }
     static func geraChaveAdaptador() -> String {
         var b = [UInt8](repeating: 0, count: 32)
         if SecRandomCopyBytes(kSecRandomDefault, b.count, &b) != errSecSuccess {

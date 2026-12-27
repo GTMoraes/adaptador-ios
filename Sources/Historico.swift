@@ -90,6 +90,20 @@ struct Registro: Hashable {
                         vbat10mV: u16(24) & 0x0FFF, perfil: UInt8(u16(24) >> 12),
                         pMaxDW: u16(26), pCMaxDW: u16(28))
     }
+
+    /// Os 32 bytes, com o CRC, como o ESP32 grava.
+    var bytes: Data {
+        var b: [UInt8] = []
+        func p16(_ v: UInt16) { b.append(UInt8(v & 0xFF)); b.append(UInt8(v >> 8)) }
+        func p32(_ v: UInt32) { p16(UInt16(v & 0xFFFF)); p16(UInt16(v >> 16)) }
+        p32(seq); p16(seg); p16(dur); p32(t)
+        p16(eBatSai); p16(eBatEntra); p16(eCSai); p16(eCEntra)
+        b += [mahSai, mahEntra, soc, flags]
+        p16((vbat10mV & 0x0FFF) | (UInt16(perfil & 0x0F) << 12))
+        p16(pMaxDW); p16(pCMaxDW)
+        p16(Registro.crc16(b, 0, 30))
+        return Data(b)
+    }
 }
 
 /// Um registro com hora, para o gráfico do Painel.
@@ -198,6 +212,8 @@ final class Historico: ObservableObject {
     private var relogioStatus: (s: UInt32, em: Date)?
 
     private var brutos: [UInt32: Data] = [:]
+    /// Trazidos de um CSV: valem até chegar o original, do ESP32 ou do servidor (que tem a bateria e os detalhes).
+    private var importados: [UInt32: Registro] = [:]
     /// Registros já lidos (o reconstruir roda a cada registro novo; com 1 a cada 10 s, não relê tudo).
     private var cacheParse: [UInt32: Registro] = [:]
     private var ancoras: [Ancora] = [] { didSet { ancorasPorSeg = nil } }
@@ -214,6 +230,7 @@ final class Historico: ObservableObject {
     private let arqRegistros: URL
     private let arqAncoras: URL
     private let arqBaterias: URL
+    private let arqImportados: URL
 
     init() {
         let base = (try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
@@ -222,6 +239,7 @@ final class Historico: ObservableObject {
         arqRegistros = base.appendingPathComponent("historico.bin")
         arqAncoras = base.appendingPathComponent("historico-ancoras.json")
         arqBaterias = base.appendingPathComponent("historico-baterias.json")
+        arqImportados = base.appendingPathComponent("historico-importado.bin")
         if let d = try? Data(contentsOf: arqBaterias),
            let m = try? JSONDecoder().decode([String: UInt8].self, from: d) {
             for (k, v) in m { if let s = UInt32(k) { perfilManual[s] = v } }
@@ -230,7 +248,9 @@ final class Historico: ObservableObject {
         reconstruir()
     }
 
-    var ultimoSeq: UInt32 { registros.last?.seq ?? 0 }
+    /// O primeiro e o último registro originais (os trazidos de um CSV não contam: é daqui que sai o que falta pedir).
+    private(set) var ultimoSeq: UInt32 = 0
+    private var primeiroSeq: UInt32 = 0
 
     // MARK: Conexão com o ESP32 (chamado pelo Conversor)
 
@@ -355,7 +375,7 @@ final class Historico: ObservableObject {
         }
         // buraco no meio (pacote perdido): pede de novo a partir dele, no máximo 2 vezes por conexão
         if tentativasDeBuraco < 2 {
-            var s = max(menor, registros.first?.seq ?? menor)
+            var s = max(menor, primeiroSeq)
             while s <= min(maior, ultimoSeq) {
                 if brutos[s] == nil { de = min(de ?? s, s); tentativasDeBuraco += 1; break }
                 s += 1
@@ -432,7 +452,10 @@ final class Historico: ObservableObject {
     // MARK: Resumos
 
     private func reconstruir() {
-        let regs = brutos.keys.sorted().compactMap { k -> Registro? in
+        let originais = brutos.keys.sorted()
+        primeiroSeq = originais.first ?? 0
+        ultimoSeq = originais.last ?? 0
+        var regs = originais.compactMap { k -> Registro? in
             var r: Registro
             if let c = cacheParse[k] {
                 r = c
@@ -443,6 +466,15 @@ final class Historico: ObservableObject {
             }
             if let m = perfilManual[r.seq] { r.perfil = m }
             return r
+        }
+        let soDoCSV = importados.values.filter { brutos[$0.seq] == nil }
+        if !soDoCSV.isEmpty {
+            regs += soDoCSV.map { r in
+                var r = r
+                if let m = perfilManual[r.seq] { r.perfil = m }
+                return r
+            }
+            regs.sort { $0.seq < $1.seq }
         }
         registros = regs
         // sessões
@@ -578,6 +610,12 @@ final class Historico: ObservableObject {
            let a = try? JSONDecoder().decode([Ancora].self, from: d) {
             ancoras = a
         }
+        if let d = try? Data(contentsOf: arqImportados) {
+            let b = [UInt8](d)
+            for o in stride(from: 0, to: b.count - 31, by: 32) {
+                if let r = Registro.parse(b, at: o) { importados[r.seq] = r }
+            }
+        }
     }
 
     private func salvar() {
@@ -603,6 +641,104 @@ final class Historico: ObservableObject {
 
     private func salvarAncoras() {
         if let d = try? JSONEncoder().encode(ancoras) { try? d.write(to: arqAncoras, options: .atomic) }
+    }
+
+    // MARK: Trazer um CSV
+
+    struct Importacao {
+        var lidos = 0
+        /// Registros que não existiam aqui.
+        var novos = 0
+        var comData = 0
+        /// Linhas que não deu para ler.
+        var ruins = 0
+        var de: Date?
+        var ate: Date?
+    }
+
+    struct FalhaImportacao: Error { var texto: String }
+
+    /// Traz o CSV que este app exporta (`csv()`), do app antigo ou de uma cópia guardada. As datas do arquivo servem também
+    /// aos registros que o ESP32 e o servidor mandam sem data. Pode ser repetido: nada fica em dobro.
+    func importar(csv texto: String) throws -> Importacao {
+        var linhas = texto.split(whereSeparator: \.isNewline).makeIterator()
+        guard var cab = linhas.next().map(String.init) else { throw FalhaImportacao(texto: "O arquivo está vazio.") }
+        if cab.hasPrefix("\u{FEFF}") { cab.removeFirst() }
+        let sep: Character = cab.contains(";") ? ";" : (cab.contains("\t") ? "\t" : ",")
+        func campos(_ l: some StringProtocol) -> [String] {
+            l.split(separator: sep, omittingEmptySubsequences: false)
+                .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " \"")) }
+        }
+        let onde = Dictionary(campos(cab).enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { a, _ in a })
+        guard onde["seq"] != nil, onde["segmento"] != nil, onde["relogio_s"] != nil, onde["bat_saiu_mWh"] != nil else {
+            throw FalhaImportacao(texto: "Este arquivo não é o histórico exportado pelo Adaptador.")
+        }
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        var r = Importacao()
+        var pontos: [UInt16: [(s: UInt32, data: Date)]] = [:]
+        while let l = linhas.next() {
+            let c = campos(l)
+            func txt(_ nome: String) -> String { onde[nome].flatMap { $0 < c.count ? c[$0] : nil } ?? "" }
+            func num(_ nome: String) -> Double? { Double(txt(nome).replacingOccurrences(of: ",", with: ".")) }
+            func u16(_ nome: String, _ vezes: Double = 1) -> UInt16 {
+                let v: Double = (num(nome) ?? 0) * vezes
+                return UInt16(max(0, min(65535, v.rounded())))
+            }
+            guard let sq = num("seq"), sq >= 1, sq < 4_294_967_295, let sg = num("segmento"), (0...65535).contains(sg),
+                  let rel = num("relogio_s"), rel >= 0, rel < 4_294_967_295 else { r.ruins += 1; continue }
+            let saiu = u16("bat_saiu_mWh"), entrou = u16("bat_entrou_mWh")
+            let porta = txt("usba"), daA = u16("usba_saiu_mWh")
+            // o CSV não tem os estados do IP2366: pelo sentido da energia (os originais, quando chegarem, trazem os certos)
+            var marcas: UInt8 = entrou > 0 && u16("usbc_entrou_mWh") > 0 ? 0x01 : (saiu > 0 ? 0x02 : 0)
+            if porta == "separada" { marcas |= daA > 0 ? 0xC0 : 0x80 } else if !porta.isEmpty { marcas |= 0x40 }
+            let reg = Registro(
+                seq: UInt32(sq), seg: UInt16(sg), dur: u16("duracao_s"), t: UInt32(rel),
+                eBatSai: saiu, eBatEntra: entrou, eCSai: u16("usbc_saiu_mWh"), eCEntra: u16("usbc_entrou_mWh"),
+                mahSai: UInt8(min(255, u16("mAh_saiu"))), mahEntra: UInt8(min(255, u16("mAh_entrou"))),
+                soc: num("soc").map { UInt8(max(0, min(100, $0))) } ?? 255, flags: marcas,
+                vbat10mV: min(0x0FFF, u16("tensao_V", 100)), perfil: 0, pMaxDW: u16("pico_W", 10),
+                pCMaxDW: porta == "separada" ? daA : 0)
+            r.lidos += 1
+            if brutos[reg.seq] == nil {
+                if importados[reg.seq] == nil { r.novos += 1 }
+                importados[reg.seq] = reg
+            }
+            if let d = f.date(from: txt("data_fim")) {
+                r.comData += 1
+                r.de = min(r.de ?? d, d)
+                r.ate = max(r.ate ?? d, d)
+                pontos[reg.seg, default: []].append((s: reg.t, data: d))
+            }
+        }
+        guard r.lidos > 0 else { throw FalhaImportacao(texto: "O arquivo não tem nenhum registro.") }
+        for (seg, lista) in pontos { ancoras += datas(de: lista, seg: seg) }
+        salvarAncoras()
+        var d = Data(capacity: importados.count * 32)
+        for k in importados.keys.sorted() { d.append(importados[k]!.bytes) }
+        try? d.write(to: arqImportados, options: .atomic)
+        reconstruir()
+        aoAtualizar?()
+        return r
+    }
+
+    /// Âncoras tiradas das datas do CSV: uma a cada 10 min de relógio e a última, sem mexer nas que já existem.
+    private func datas(de lista: [(s: UInt32, data: Date)], seg: UInt16) -> [Ancora] {
+        let atuais = ancoras.filter { $0.seg == seg }
+        if atuais.contains(where: \.manual) { return [] }                 // você já disse a data desse período
+        let l = lista.sorted { $0.s < $1.s }
+        guard let primeira = l.first, let ultima = l.last else { return [] }
+        // o mesmo número de segmento com outro relógio (o ESP32 foi zerado no meio): não mistura
+        if let a = atuais.first {
+            let anda = Double(primeira.s) - Double(a.s)
+            if abs(primeira.data.timeIntervalSince(a.data) - anda) > 300 + abs(anda) * 0.05 { return [] }
+        }
+        var novas: [Ancora] = []
+        for p in l where novas.isEmpty || p.s >= novas.last!.s + 600 || p.s == ultima.s {
+            if p.s == novas.last?.s || atuais.contains(where: { abs(Int($0.s) - Int(p.s)) < 600 }) { continue }
+            novas.append(Ancora(seg: seg, s: p.s, data: p.data, manual: false))
+        }
+        return novas
     }
 
     /// CSV de todos os registros (para planilha).

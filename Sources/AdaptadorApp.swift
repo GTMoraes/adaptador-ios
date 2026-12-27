@@ -5,6 +5,9 @@ struct AdaptadorApp: App {
     @StateObject private var conv = Conversor.shared
     @StateObject private var ativ = AtividadeAoVivo.shared
 
+    // Antes de qualquer tela: acordado pelo relógio, o app roda sem tela nenhuma.
+    init() { PonteRelogio.shared.ligar() }
+
     var body: some Scene {
         WindowGroup {
             RaizView()
@@ -18,8 +21,32 @@ struct AdaptadorApp: App {
 struct RaizView: View {
     @EnvironmentObject var conv: Conversor
     @Environment(\.scenePhase) private var fase
+    @State private var avisoAtualizacao: String?
 
     var body: some View {
+        abas
+            .safeAreaInset(edge: .top, spacing: 0) { FaixaAtualizacao() }
+            // o toque no aviso do Bark abre adaptador://atualizar
+            .onOpenURL { url in _ = Atualizacao.shared.abriu(url) }
+            .onAppear { ligarAtualizacao() }
+            .onChange(of: fase) { _, nova in
+                AtividadeAoVivo.shared.appFicouAtivo(nova == .active)
+                if nova == .active { conv.voltouAoApp() }
+                Atualizacao.shared.faseMudou(nova)
+            }
+            .task {
+                AtividadeAoVivo.shared.appFicouAtivo(fase == .active)
+                if fase == .active { conv.voltouAoApp() }
+                conv.pedirPermissoes()
+            }
+            .alert("Atualização", isPresented: mostrarAviso) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(avisoAtualizacao ?? "")
+            }
+    }
+
+    private var abas: some View {
         TabView {
             PainelView()
                 .tabItem { Label("Painel", systemImage: "gauge.medium") }
@@ -30,14 +57,17 @@ struct RaizView: View {
             AjustesView()
                 .tabItem { Label("Ajustes", systemImage: "gearshape") }
         }
-        .onChange(of: fase) { _, nova in
-            AtividadeAoVivo.shared.appFicouAtivo(nova == .active)
-            if nova == .active { conv.voltouAoApp() }
-        }
-        .task {
-            AtividadeAoVivo.shared.appFicouAtivo(fase == .active)
-            conv.pedirPermissoes()
-        }
+    }
+
+    private var mostrarAviso: Binding<Bool> {
+        Binding(get: { avisoAtualizacao != nil }, set: { if !$0 { avisoAtualizacao = nil } })
+    }
+
+    private func ligarAtualizacao() {
+        Atualizacao.shared.avisar = { avisoAtualizacao = $0 }
+        Atualizacao.shared.ocupado = { Conversor.shared.ocupado }
+        Atualizacao.shared.lembrete = "Depois abra o Adaptador de novo, para ele voltar a ouvir o Bluetooth."
+        Task { await Atualizacao.shared.procurar() }
     }
 }
 
@@ -110,6 +140,7 @@ struct Selo: View {
 /// Faixa com o estado da conexão e a idade do último pacote.
 struct FaixaConexao: View {
     @EnvironmentObject var conv: Conversor
+    @ObservedObject private var relogio = PonteRelogio.shared
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { ctx in
@@ -142,6 +173,7 @@ struct FaixaConexao: View {
             return s
         }
         var s = conv.conexao.rotulo
+        if relogio.relogioNoBluetooth && conv.conexao != .conectado { s = "O relógio está ligado no adaptador" }
         if conv.conexao == .internet {
             if conv.statusRemoto == "offline" { return s + " · o adaptador saiu da internet (últimos números)" }
             if let u = conv.ultimoPacote { s += " · há \(Int(agora.timeIntervalSince(u)))s" }

@@ -2,16 +2,16 @@ name: Adaptador
 options:
   bundleIdPrefix: com.gtm
   deploymentTarget:
-    iOS: "17.0"
+    iOS: "26.0"
+    watchOS: "11.0"
   createIntermediateGroups: true
 
 settings:
   base:
-    MARKETING_VERSION: "1.0"
+    MARKETING_VERSION: "1.1"
     CURRENT_PROJECT_VERSION: "1"
     SWIFT_VERSION: "5.0"
     SWIFT_STRICT_CONCURRENCY: minimal
-    TARGETED_DEVICE_FAMILY: "1"
     CODE_SIGNING_ALLOWED: "NO"
     CODE_SIGNING_REQUIRED: "NO"
     CODE_SIGN_IDENTITY: ""
@@ -25,21 +25,26 @@ targets:
     sources:
       - path: Sources
       - path: Compartilhado
+      - path: Comum
     dependencies:
-      # a Live Activity (tela de bloqueio e Dynamic Island) vai dentro do app, em PlugIns/
+      # a Atividade ao Vivo (tela de bloqueio, Dynamic Island e Smart Stack do relógio) vai dentro do app, em PlugIns/
       - target: AdaptadorAtividade
+        embed: true
+      # 1.1: o app do relógio vai dentro do app do iPhone, em Watch/
+      - target: AdaptadorRelogio
         embed: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.gtm.adaptador
         PRODUCT_NAME: Adaptador
         # v9.3: push da Live Activity. O App ID com.gtm.adaptador precisa da capability Push Notifications.
-        # O workflow assina com este arquivo (codesign --entitlements) antes do envio ao TestFlight.
+        # O workflow assina com este arquivo (codesign --entitlements) antes do export do link assinado.
         CODE_SIGN_ENTITLEMENTS: Adaptador.entitlements
-        # só iPhone: o XcodeGen põe "1,2" no alvo por padrão, e o App Store Connect
-        # recusa um app de iPad sem as quatro orientações (ITMS-90474)
+        # só iPhone: o XcodeGen põe "1,2" no alvo por padrão
         TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # 1.1: a atualização pelo próprio app (Atualizacao.swift). Num TestFlight, tire: a Apple recusa
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) LINK_ASSINADO"
     info:
       path: Sources/Info.plist
       properties:
@@ -52,7 +57,6 @@ targets:
         UIApplicationSupportsIndirectInputEvents: true
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
-        # só a criptografia padrão: o TestFlight não pergunta de exportação a cada build
         ITSAppUsesNonExemptEncryption: false
         # recebe a telemetria com o app em segundo plano (teste de capacidade, aviso de carga completa)
         UIBackgroundModes:
@@ -62,6 +66,11 @@ targets:
         NSBluetoothAlwaysUsageDescription: >-
           O app usa Bluetooth para ler a bateria e o conversor direto do ESP32,
           sem rede e sem internet.
+        # 1.1: o toque no aviso do Bark abre o app (adaptador://atualizar)
+        CFBundleURLTypes:
+          - CFBundleURLName: com.gtm.adaptador
+            CFBundleURLSchemes:
+              - adaptador
     scheme: {}
 
   # Extensão da Live Activity. Precisa do seu próprio App ID no developer.apple.com:
@@ -82,8 +91,43 @@ targets:
       path: Atividade/Info.plist
       properties:
         CFBundleDisplayName: Adaptador
-        # mesma versão e build do app (o App Store Connect recusa se forem diferentes)
+        # mesma versão e build do app
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
+
+  # 1.1: o app do relógio. O identificador TEM de começar pelo do iPhone, e o App ID
+  # com.gtm.adaptador.watchkitapp precisa existir na conta (sem capability).
+  AdaptadorRelogio:
+    type: application
+    platform: watchOS
+    sources:
+      - path: Relogio
+      - path: Comum
+      # os mesmos arquivos do iPhone: a leitura do pacote e o número da build
+      - path: Sources/Telemetria.swift
+      - path: Sources/BuildInfo.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.gtm.adaptador.watchkitapp
+        PRODUCT_NAME: AdaptadorRelogio
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SDKROOT: watchos
+        TARGETED_DEVICE_FAMILY: "4"
+        SKIP_INSTALL: "YES"
+    info:
+      path: Relogio/Info.plist
+      properties:
+        CFBundleDisplayName: Adaptador
+        # mesma versão e build do app do iPhone
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: com.gtm.adaptador
+        NSBluetoothAlwaysUsageDescription: >-
+          Com o iPhone longe, o relógio lê a bateria e o conversor direto do
+          ESP32, por Bluetooth.
+        # o toque na Atividade ao Vivo, no Smart Stack, abre este app (o nome é o da struct de AtividadeAtributos.swift)
+        WKSupportsLiveActivityLaunchAttributeTypes:
+          - AdaptadorAtributos

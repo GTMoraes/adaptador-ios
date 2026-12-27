@@ -14,6 +14,7 @@ struct PainelView: View {
             ScrollView {
                 VStack(spacing: 14) {
                     FaixaConexao()
+                    CartaoAppNovo()
                     if let t = conv.tel {
                         if let e = conv.erro { aviso(e) }
                         anel(t)

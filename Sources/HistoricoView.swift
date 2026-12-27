@@ -24,6 +24,9 @@ struct HistoricoView: View {
                     secaoDias
                     if !hist.semData.isEmpty { secaoSemData }
                 }
+                Section {
+                    NavigationLink("Trazer um histórico exportado (CSV)") { AppNovoView() }
+                }
             }
             .navigationTitle("Histórico")
             .toolbar {
@@ -80,6 +83,7 @@ struct HistoricoView: View {
 
     private var statusTexto: String {
         if hist.sincronizando { return "Recebendo do ESP32… \(hist.recebidos)" }
+        if conv.completandoHistorico { return "Baixando do servidor o histórico inteiro…" }
         if hist.conectado { return hist.ultimaSync != nil ? "Em dia com o ESP32" : "Conectado" }
         if hist.pelaInternet {
             if let m = hist.espMaior, hist.ultimoSeq >= m { return "Em dia pela internet" }

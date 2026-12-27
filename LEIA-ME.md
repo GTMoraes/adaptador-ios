@@ -1,7 +1,53 @@
-# App "Adaptador" (iPhone)
+# App "Adaptador" (iPhone e Apple Watch)
 
 Mostra a bateria DeWalt e o conversor USB-C em tempo real, pelo Bluetooth do ESP32 (Fase 2).
-SwiftUI + CoreBluetooth + Swift Charts, sem dependências. iOS 17 ou mais novo, só iPhone.
+SwiftUI + CoreBluetooth + Swift Charts, sem dependências. iOS 26 e watchOS 11 ou mais novos.
+
+**Instala e atualiza pelo link assinado** (Safari, sem TestFlight e sem AltStore), desde a 1.1. O passo do TestFlight saiu
+do workflow. Como funciona: `Cowork-Config\Manuais\MANUAL-APP-IPHONE-LINK-ASSINADO-E-RELOGIO.md`.
+
+## Apple Watch (1.1)
+
+Uma tela só: a % num anel com os Wh que restam, W, V e A do que está passando, quanto tempo dura (ou para encher) e os Wh
+que já saíram e entraram. Embaixo, o botão que liga e desliga a USB-C e o ↻ (desligar e ligar de novo, com a mesma pausa
+do iPhone). Rolando: V, A e W da bateria e de cada porta, o gráfico dos últimos 10 min, a energia desde que a bateria
+encaixou, a tela do conversor e a ventoinha.
+
+**Por onde ele fala com o adaptador.** O ESP32 aceita uma conexão Bluetooth por vez e some da busca enquanto ela dura. A
+preferência é do iPhone, que cuida dos avisos, do histórico e da Atividade ao Vivo:
+
+1. Ao abrir, o relógio procura por Bluetooth e pergunta ao iPhone ao mesmo tempo. A pergunta acorda o app do iPhone, mesmo
+   fechado.
+2. Se o iPhone está ligado no adaptador, o relógio para de procurar e pega os dados por ele, a cada 1,5 s.
+3. Se não está (ficou longe), o relógio conecta direto, só enquanto o app está na tela, e avisa o iPhone, que não manda o
+   aviso de "sem sinal". Se o app do iPhone abrir nesse meio tempo, ele pede a vez: o relógio solta por 8 s e, se o iPhone
+   não conseguir conectar, volta e fica (não solta de novo por 2 min).
+4. Sem Bluetooth em nenhum dos dois, o iPhone lê o `batt.frx9.com`. Se o iPhone não atender em 7 s, o relógio lê sozinho,
+   com o endereço e a chave que o iPhone mandou a ele.
+
+Uma ação vai por um caminho de cada vez, e só aparece como feita quando um pacote de depois dela mostra o efeito. Pelo
+iPhone passam só as ações da lista (`Acao`, em `Comum/Relogio.swift`). O rodapé diz o caminho, a idade dos dados e a build.
+
+A **Atividade ao Vivo** no Smart Stack ganhou um layout próprio (%, W, V, A, Wh da sessão e a hora em que acaba), e o toque
+nela abre o app do relógio.
+
+## App recém-instalado: trazer do app antigo
+
+O app do TestFlight tem o mesmo identificador: o iPhone pede para apagá-lo antes, e os dados vão junto. O Painel mostra
+"Traga os dados do app antigo" (também em Ajustes › Sobre):
+
+- **Chave:** no antigo, Ajustes › Nome, Wi-Fi e internet › Copiar a chave; no novo, Colar a chave. "Conferir com o servidor"
+  compara com a do Worker sem mudar nada. Perdeu? Gere outra no app, "Salvar e mandar ao adaptador" (perto, Bluetooth) e
+  cole no Worker `batt` › Settings › Variables and Secrets › `CHAVE`.
+- **Histórico:** o servidor guarda todos os registros desde a v9.2 e o app baixa sozinho, mas os períodos antigos vêm sem
+  data. O CSV exportado pelo antigo traz as datas (e registros que o servidor não tenha). Pode ser importado de novo.
+- **Baterias:** número e nome vêm do adaptador, sozinhos; os Ah saem do nome. A capacidade medida volta das descargas
+  completas do histórico. Até a lista chegar, o app não manda a de fábrica ao ESP32 (apagaria a dele).
+- **Wi-Fi:** as redes continuam no ESP32. Com a lista daqui vazia, salvar não mexe nelas; pondo uma rede, a lista daqui
+  entra no lugar da dele. Sem a chave aqui, salvar não mexe na do adaptador.
+- **Não vêm:** avisos, ajustes da Atividade ao Vivo e resultados de capacidade.
+
+## O que o app do iPhone faz
 
 - **Painel:**
   - porcentagem e estado (carregando, alimentando, parado, em repouso); com o ESP32 v8, a % é pela energia
@@ -42,12 +88,13 @@ SwiftUI + CoreBluetooth + Swift Charts, sem dependências. iOS 17 ou mais novo, 
     um toque abre o app e ela começa;
   - ao terminar, mostra o resumo ("Entregou 12 Wh em 40 min") e some 5 min depois (ajustável), mesmo com o ESP32
     já dormindo; 10 min sem conexão também encerra; renovada ao abrir o app depois de 7 h.
+  - no relógio, layout próprio (1.1);
 - **Histórico** (ESP32 v6):
   - cada minuto de carga ou descarga, baixado do ESP32 e guardado no iPhone;
   - gráfico dos últimos 14 dias e totais de hoje, 7 dias, 30 dias e tudo;
   - cada dia com o gráfico por hora e as sessões, e cada sessão com a curva minuto a minuto;
   - cargas sem data ficam na ordem certa, e você define a data no app;
-  - exporta CSV.
+  - exporta e importa CSV.
 - **Ajustes:**
   - baterias (Ajustes › Baterias): até 8, com nome, Ah nominais, capacidade medida e a resistência aprendida;
   - acender, apagar e alternar a tela do conversor; reiniciar a telinha se ela travar;
@@ -75,77 +122,55 @@ com o iPhone bloqueado. Fechar o app à força (deslizar para cima no seletor) p
 ## Estrutura
 
 ```
-app-ios/                          ← esta pasta é o repositório
+app-ios/                          ← esta pasta é o repositório (GTMoraes/adaptador-ios, público)
 ├── project.yml                   XcodeGen: gera o .xcodeproj no GitHub Actions
-├── Sources/                      o app
-│   ├── AdaptadorApp.swift        entrada, abas e peças de tela
-│   ├── Telemetria.swift          pacote BLE de 58 bytes, estados, formatação
-│   ├── Conversor.swift           Bluetooth, histórico, estimativas, teste de capacidade, envio dos avisos
-│   ├── Remoto.swift              v9: MQTT por WebSocket (wss://mqtt.frx9.com) e senhas no Keychain
-│   ├── WifiAdaptador.swift       v9: redes, rede própria e acesso pela internet (Ajustes › Wi-Fi e internet)
+├── Sources/                      o app do iPhone
+│   ├── AdaptadorApp.swift        entrada, abas, faixa de atualização e peças de tela
+│   ├── Telemetria.swift          pacote BLE, estados, formatação (também entra no relógio)
+│   ├── Conversor.swift           Bluetooth, estimativas, teste de capacidade, envio dos avisos
+│   ├── AppNovo.swift             1.1: o que um app recém-instalado busca, e o que responde ao relógio
+│   ├── AppNovoView.swift         1.1: "Trazer do app antigo"
+│   ├── PonteRelogio.swift        1.1: a conversa com o relógio
+│   ├── Atualizacao.swift         1.1: atualização pelo próprio app (o mesmo arquivo do Ventilador, sem mudar)
+│   ├── Tema.swift                as duas cores que o Atualizacao.swift usa
+│   ├── Remoto.swift              o app aberto pela internet (batt.frx9.com) e as senhas no Keychain
+│   ├── WifiAdaptador.swift       redes, rede própria e acesso pela internet
+│   ├── Historico.swift           registros do ESP32, datas, exportar e importar
 │   ├── Alertas.swift             regras dos avisos (o que vira notificação e quando)
 │   ├── AtividadeAoVivo.swift     cria, atualiza e encerra a Live Activity
-│   ├── PainelView.swift
-│   ├── CapacidadeView.swift
-│   ├── AjustesView.swift
-│   ├── AlertasView.swift         Ajustes › Avisos
-│   ├── BuildInfo.swift           reescrito pelo workflow (build e commit no rodapé)
+│   ├── *View.swift               as telas
+│   ├── BuildInfo.swift           reescrito pelo workflow (também entra no relógio)
 │   └── Assets.xcassets           ícone (desenho original, gerado por ferramentas/icone.py)
-├── Atividade/                    extensão da Live Activity (tela de bloqueio e Dynamic Island)
-│   └── AdaptadorAtividade.swift
-├── Compartilhado/                entra nos dois alvos
-│   └── AtividadeAtributos.swift  o que o app manda para a Live Activity
-├── PARA-A-PASTA-.github-workflows/build-ipa.yml   → vai para .github/workflows/
-├── .gitignore, .gitattributes
-└── ferramentas/icone.py
+├── Relogio/                      1.1: o app do relógio
+│   ├── RelogioApp.swift          a tela
+│   ├── Controle.swift            escolha do caminho, ações e confirmação
+│   ├── Radio.swift               Bluetooth direto
+│   └── Assets.xcassets           o mesmo ícone, para watchOS
+├── Comum/                        1.1: iPhone e relógio
+│   ├── Relogio.swift             ações, mensagens e a conta do tempo restante
+│   └── Nuvem.swift               o Worker, uma pergunta por vez
+├── Atividade/                    extensão da Live Activity (tela de bloqueio, Dynamic Island e Smart Stack)
+├── Compartilhado/                iPhone e Live Activity: AtividadeAtributos.swift
+├── .github/workflows/            build-ipa.yml e reexecutar.yml
+└── ferramentas/                  atualizacao.py (manda ao servidor e avisa) e icone.py
 ```
-
-O caminho é o do NFSU2 (Manual de builds, seção 9): app nativo em Swift, subida **por git** e TestFlight com a
-**assinatura gerenciada pela Apple**.
 
 ## Uma vez só
 
-### Apple (você faz; são os passos da seção 9.3 do manual)
-
-1. developer.apple.com › Identifiers › **+** › App IDs › App: dois App IDs explícitos, **sem marcar nenhuma capability**
-   (notificação local e Live Activity não precisam):
-   - `com.gtm.adaptador`, descrição "Adaptador";
-   - `com.gtm.adaptador.atividade`, descrição "Adaptador Live Activity" (a extensão; vai dentro do app).
-2. App Store Connect › Apps › **+** › New App: o mesmo bundle ID, um SKU qualquer e um nome que não exista na loja
-   (ex.: "Adaptador USB-C GTM"). Esse nome não aparece no iPhone; lá aparece "Adaptador".
-3. A chave da API do App Store Connect (Team Key, função Admin) é da equipe, não do app. **Pode usar a mesma do NFSU2.**
-4. TestFlight › Test Information: descrição e e-mail de feedback. TestFlight › Internal Testing › **+**: grupo com você,
-   distribuição automática.
-
-### GitHub
-
-1. Crie o repositório **público** e vazio `GTMoraes/adaptador-ios`. Público tem minutos de macOS ilimitados, e não há
-   segredo nenhum no código.
-2. Settings › Secrets and variables › Actions: os mesmos quatro segredos do repositório do NFSU2:
-   `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8` (o texto do `.p8`, com BEGIN/END) e `APPLE_TEAM_ID`.
-   Sem eles, o build compila mas pula o TestFlight.
-3. No PowerShell:
-
-```powershell
-cd C:\claudin\gtm\2026\random\adaptador-usbc-dewalt\app-ios
-New-Item -ItemType Directory -Force .github\workflows | Out-Null
-Move-Item -Force PARA-A-PASTA-.github-workflows\build-ipa.yml .github\workflows\build-ipa.yml
-Remove-Item PARA-A-PASTA-.github-workflows
-git init -b main
-git add .
-git status            # confira: nada de .p8, .env, build ou .xcodeproj
-git commit -m "Primeira versão do app"
-git remote add origin https://github.com/GTMoraes/adaptador-ios.git
-git push -u origin main
-```
-
-O push dispara o workflow **Gerar e enviar ao TestFlight**. Ele leva uns 10 min. A build aparece no app TestFlight do
-iPhone uns 10 a 20 min depois. O rodapé do Painel mostra `build N · commit`: se não bater com o do Actions, a
-build instalada não é a nova.
+1. **developer.apple.com › Identifiers › + › App IDs › App**, Bundle ID **Explicit** `com.gtm.adaptador.watchkitapp`,
+   descrição "Adaptador Relogio", sem marcar nada. Os outros dois já existem: `com.gtm.adaptador` (com Push Notifications) e
+   `com.gtm.adaptador.atividade`.
+2. **GitHub › adaptador-ios › Settings › Secrets and variables › Actions**: `APPS_ENVIO`, o mesmo dos outros apps (WSL do
+   GT-SRV: `python3 ~/apps-iphone/preparar-apps.py --ver`, já copia). Os outros quatro já estão lá: `ASC_KEY_ID`,
+   `ASC_ISSUER_ID`, `ASC_KEY_P8` e `APPLE_TEAM_ID`.
+3. **Primeira instalação:** o Bark manda "Adaptador: instale por aqui". Abra no Safari › Instalar. O app do TestFlight tem
+   de sair antes (veja "App recém-instalado").
+4. **Relógio:** se o app não aparecer sozinho, iPhone › app Watch › Apps Disponíveis › Instalar. Na primeira vez que abrir,
+   permita o Bluetooth.
 
 ## Dia a dia
 
-Eu gravo os arquivos nesta pasta (conferidos por hash) e você roda:
+O Claude grava os arquivos nesta pasta (conferidos por hash) e você roda:
 
 ```powershell
 git add -A
@@ -153,8 +178,14 @@ git commit -m "<o que mudou>"
 git push
 ```
 
-Mudança só em `.md` ou em `ferramentas/` não dispara build. O botão **Run workflow** do Actions faz uma build sob
-demanda, por exemplo para renovar os 90 dias do TestFlight.
+O push gera dois IPAs: o assinado vai para o GT-SRV, num endereço secreto (leva dentro os UDIDs, então nunca vai para o
+Release), e o Bark avisa; o da AltStore, sem assinatura e sem o relógio, vai para um Release e é o plano B. Mudança só em
+`.md` ou em `ferramentas/` não gera build. A assinatura vale 1 ano; cada build renova.
+
+- O número da build é o da execução do Actions. Não renomeie o `build-ipa.yml`: a contagem voltaria para 1 e o servidor
+  recusaria a build por ser "mais velha".
+- O Claude não grava dentro de `.github`: um workflow novo chega em `..\PARA-A-PASTA-.github-workflows\` e você move com
+  `Move-Item`.
 
 ## Protocolo (resumo; detalhes em ../esp32/FASE2.md)
 
@@ -171,5 +202,9 @@ A temperatura do pacote é ignorada: o "NTC" desta placa é um resistor fixo de 
 
 ## Se der erro no build
 
-O passo **Resumo dos erros** do Actions lista as linhas `error:` do Xcode e, no envio, as `ITMS-`. Me mande esse
-trecho. Não há compilador Swift no meu ambiente: o Actions é o primeiro a compilar.
+O erro aparece escrito na execução "Reexecutar quando falta Mac" do Actions, que o Claude lê sem login.
+
+**Checar sem Mac:** o pacote `@swiftbrowser/cli` do npm traz o compilador Swift 6.4 em WebAssembly e roda no ambiente do
+Claude (`swiftbrowser check|build|test . --compiler wasm`). As bibliotecas da Apple que ele não tem (CoreBluetooth,
+ActivityKit, WidgetKit, WatchConnectivity e WatchKit) entram como moldes só com as declarações. A 1.1 foi compilada e
+testada assim antes do primeiro push; o que ele não pega é diferença entre o molde e o SDK de verdade.

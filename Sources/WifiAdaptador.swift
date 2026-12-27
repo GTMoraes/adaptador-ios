@@ -28,6 +28,8 @@ struct ConfigWifi: Codable, Equatable {
     var apMin = 60
     /// Versão mandada ao ESP32 (ele devolve no pacote). 0 = nunca salva neste iPhone.
     var versao = 0
+    /// App recém-instalado: as redes estão só no adaptador e a lista vazia daqui não as apaga. Some ao pôr uma rede aqui.
+    var redesDoAdaptador: Bool? = nil
 
     static func salva() -> ConfigWifi {
         guard let d = UserDefaults.standard.data(forKey: "wifiCfg"),
@@ -51,7 +53,8 @@ extension Conversor {
     func enviarWifi() -> Bool {
         guard bleConectado else { return false }
         let c = wifiCfg
-        for i in 0..<4 {
+        let soNoAdaptador = c.redesDoAdaptador == true
+        for i in 0..<4 where !soNoAdaptador {
             var b: [UInt8] = [0x70, UInt8(i)]
             if i < c.redes.count {
                 let s = Conversor.bytes(c.redes[i].ssid, max: 32)
@@ -69,8 +72,11 @@ extension Conversor {
         // v9.1: 72 = endereço do Worker (http), 74 = chave do adaptador (64 hexa). 73 não é mais usado.
         campo(0x72, enderecoAdaptador.trimmingCharacters(in: .whitespaces), 64)
         campo(0x73, "adaptador", 32)
-        campo(0x74, Chaveiro.chaveAdaptadorHex ?? "", 64)
-        campo(0x75, c.apNome.trimmingCharacters(in: .whitespaces).isEmpty ? "Adaptador-USBC" : c.apNome, 32)
+        // sem a chave aqui (app recém-instalado), o adaptador continua com a que ele já tem
+        if let k = Chaveiro.chaveAdaptadorHex { campo(0x74, k, 64) }
+        if !soNoAdaptador || c.apNome != ConfigWifi().apNome {
+            campo(0x75, c.apNome.trimmingCharacters(in: .whitespaces).isEmpty ? "Adaptador-USBC" : c.apNome, 32)
+        }
         escreveBLE(Data([0x76, UInt8(max(0, min(120, c.apMin))), UInt8((c.usarRedes ? 1 : 0) | (c.redePropria ? 2 : 0))]))
         let v = UInt16(c.versao & 0xFFFF)
         escreveBLE(Data([0x7F, UInt8(v & 0xFF), UInt8(v >> 8)]))
@@ -92,8 +98,11 @@ extension Conversor {
         siteURL = novoSite
         let e = endereco.trimmingCharacters(in: .whitespaces)
         enderecoAdaptador = e.isEmpty ? Conversor.enderecoAdaptadorPadrao : e
-        c.versao = wifiCfg.versao % 65535 + 1
+        c.redesDoAdaptador = c.redes.isEmpty && (wifiCfg.versao == 0 || wifiCfg.redesDoAdaptador == true) ? true : nil
+        // sempre acima da que está no adaptador: num app recém-instalado, a contagem daqui recomeça
+        c.versao = max(wifiCfg.versao, tel?.wifiCfgVersao ?? 0) % 65535 + 1
         wifiCfg = c
+        avisaRelogio()
         if mudouAcesso { remoto.desconecta(); reconectarRemoto() }
         return enviarWifi()
     }
@@ -203,6 +212,7 @@ struct WifiView: View {
             nomeAdaptador
             alcance
             agora
+            if redesSoNoAdaptador { avisoRedes }
             redes
             redePropria
             internet
@@ -233,6 +243,11 @@ struct WifiView: View {
             guard !carregou else { return }
             carregou = true
             cfg = conv.wifiCfg
+            if cfg.versao == 0, let t = conv.tel, t.wifiCfgVersao > 0 {      // app recém-instalado: o que o pacote conta
+                cfg.usarRedes = t.usaRedes
+                cfg.redePropria = t.redePropriaLigada
+                cfg.apMin = t.apMin
+            }
             for r in cfg.redes { senhas[r.id] = ConfigWifi.senha(r.ssid) }
             site = conv.siteURL
             endereco = conv.enderecoAdaptador
@@ -344,6 +359,24 @@ struct WifiView: View {
         }
     }
 
+    /// App recém-instalado: o adaptador já tem as redes gravadas, e a lista daqui está vazia.
+    private var redesSoNoAdaptador: Bool {
+        conv.wifiCfg.redes.isEmpty && (conv.wifiCfg.versao == 0 || conv.wifiCfg.redesDoAdaptador == true)
+            && (conv.tel?.wifiCfgVersao ?? 0) > 0
+    }
+
+    private var avisoRedes: some View {
+        Section {
+            Label {
+                Text("As redes que você já cadastrou continuam no adaptador; ele só não conta quais são. Com a lista abaixo "
+                     + "vazia, salvar não mexe nelas. Se puser uma rede aqui, a lista daqui entra no lugar da dele: ponha todas.")
+                    .font(.callout)
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            }
+        }
+    }
+
     private var redes: some View {
         Section {
             Toggle("Usar as redes cadastradas", isOn: $cfg.usarRedes)
@@ -422,6 +455,13 @@ struct WifiView: View {
                     }
                 }
                 Button {
+                    let r = conv.colarChave()
+                    chaveHex = Chaveiro.chaveAdaptadorHex
+                    avisoChave = r
+                } label: {
+                    Label(chaveHex == nil ? "Colar a chave" : "Colar outra chave", systemImage: "doc.on.clipboard")
+                }
+                Button {
                     if chaveHex == nil { novaChave() } else { confirmarChaveNova = true }
                 } label: {
                     Label(chaveHex == nil ? "Gerar a chave" : "Gerar outra chave", systemImage: "key")
@@ -462,6 +502,7 @@ struct WifiView: View {
 
     private func novaChave() {
         chaveHex = Chaveiro.geraChaveAdaptador()
+        conv.avisaRelogio()
         avisoChave = "Chave nova gerada. Toque em \"Salvar e mandar ao adaptador\" e copie para o Worker."
     }
 

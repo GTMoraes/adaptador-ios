@@ -3,6 +3,7 @@ import SwiftUI
 struct AjustesView: View {
     @EnvironmentObject var conv: Conversor
     @EnvironmentObject var ativ: AtividadeAoVivo
+    @ObservedObject private var relogio = PonteRelogio.shared
     @Environment(\.scenePhase) private var fase
     @State private var confirmarZerar = false
     @AppStorage("pausaReliga") private var pausaReliga = 250   // v10.3: pausa do ↻ (desligar e ligar)
@@ -22,6 +23,7 @@ struct AjustesView: View {
                 contadores
                 avisos
                 liveActivity
+                appleWatch
                 telinhaESP32
                 checagem
                 botaoConversor
@@ -31,6 +33,7 @@ struct AjustesView: View {
                 sobre
             }
             .navigationTitle("Ajustes")
+            .onChange(of: pausaReliga) { conv.avisaRelogio() }
         }
         // v8.1: com os Ajustes na tela, o ESP32 não dorme (dá tempo de atualizar sem nada ligado)
         .task(id: fase == .active && (conv.conexao == .conectado || conv.conexao == .internet)) {
@@ -224,7 +227,7 @@ struct AjustesView: View {
                 LabeledContent("Dorme", value: s == 0xFE ? "não (saída USB-C desligada)"
                                : s == 0xFF ? "30 min depois de tudo parar" : "em \(s) min, se nada mudar")
             }
-            Picker("Checagem pelo relógio", selection: Binding(
+            Picker("Acorda para checar a cada", selection: Binding(
                 get: { conv.tel?.intervaloMin ?? 2 },
                 set: { conv.definirIntervalo($0) })) {
                 Text("1 min").tag(1)
@@ -515,11 +518,38 @@ struct AjustesView: View {
         return s
     }
 
+    private var appleWatch: some View {
+        Section {
+            Linha(rotulo: "App do relógio", valor: situacaoRelogio)
+            if relogio.situacao == .instalado {
+                Linha(rotulo: "Mandado a ele", valor: relogio.envio)
+                Linha(rotulo: "Último pedido", valor: relogio.ultimoPedido ?? "nenhum ainda")
+            }
+        } header: {
+            Text("Apple Watch")
+        } footer: {
+            Text("O adaptador aceita uma conexão Bluetooth por vez, e a preferência é do iPhone: perto dele, o relógio pega os "
+                 + "dados por aqui, mesmo com este app fechado. Com o iPhone longe do adaptador, o relógio conecta direto, só "
+                 + "enquanto o app dele está na tela. Se o iPhone não atender, ele usa a internet.")
+        }
+    }
+
+    private var situacaoRelogio: String {
+        switch relogio.situacao {
+        case .conferindo:    return "conferindo…"
+        case .semRelogio:    return "nenhum relógio emparelhado"
+        case .faltaInstalar: return "falta instalar (app Watch › Apps Disponíveis)"
+        case .instalado:     return relogio.relogioNoBluetooth ? "instalado, ligado no adaptador" : "instalado"
+        }
+    }
+
     private var sobre: some View {
         Section("Sobre") {
             Linha(rotulo: "Conexão", valor: conv.conexao.rotulo)
             Linha(rotulo: "Build", valor: "\(BuildInfo.run) · \(BuildInfo.commit)")
             Linha(rotulo: "Compilado em", valor: BuildInfo.date)
+            LinhaAtualizacao()
+            NavigationLink("Trazer do app antigo") { AppNovoView() }
         }
     }
 }
