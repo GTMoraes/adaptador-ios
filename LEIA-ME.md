@@ -31,6 +31,20 @@ iPhone passam só as ações da lista (`Acao`, em `Comum/Relogio.swift`). O roda
 A **Atividade ao Vivo** no Smart Stack ganhou um layout próprio (%, W, V, A, Wh da sessão e a hora em que acaba), e o toque
 nela abre o app do relógio.
 
+## Versão 1.2 (com o ESP32 v10.5)
+
+- **A USB-C desliga sozinha quando o aparelho termina** (Ajustes › Saída USB-C; já vem ligada). Menos de 0,4 W em média por
+  15 min e o ESP32 dá os dois toques; 30 min depois ele dorme. O Painel avisa quanto falta e o que aconteceu, o aviso de fim
+  vira "O aparelho terminou: desliguei a USB-C", e o relógio mostra "desligou sozinha". Um toque no botão do conversor liga
+  de novo (pelo app, só com o ESP32 acordado).
+- **O gasto do próprio adaptador** entra no tempo que falta (Painel, relógio, Atividade ao Vivo) e aparece em "Energia desde
+  que a bateria foi encaixada". A % quem calcula é o ESP32. A capacidade aprendida das descargas completas também soma esse
+  gasto.
+- **Rede própria:** a tela do Wi-Fi mostra se ela está ligada no adaptador e lembra de "Salvar e mandar" quando a chave
+  daqui é outra. Num app novo, vem desligada.
+- Previsão de mais de 23 h não vai para a Atividade ao Vivo (lá ela aparece como hora do dia); de 2 dias em diante, o Painel
+  e o relógio dizem em dias.
+
 ## App recém-instalado: trazer do app antigo
 
 O app do TestFlight tem o mesmo identificador: o iPhone pede para apagá-lo antes, e os dados vão junto. O Painel mostra
@@ -52,7 +66,7 @@ O app do TestFlight tem o mesmo identificador: o iPhone pede para apagá-lo ante
 - **Painel:**
   - porcentagem e estado (carregando, alimentando, parado, em repouso); com o ESP32 v8, a % é pela energia
     (referência na carga completa e no corte, contando o que entra e sai), e o texto embaixo diz de onde ela vem;
-  - energia restante e tempo estimado;
+  - energia restante e tempo estimado (com o gasto do próprio adaptador, ESP32 v10.5);
   - a bateria em uso, num menu logo abaixo: escolher uma ou "Detectar sozinho" (ESP32 v8: pela resistência
     interna e pela capacidade estimada), e "Editar baterias…";
   - tensão, corrente e potência da bateria e da USB-C;
@@ -97,6 +111,7 @@ O app do TestFlight tem o mesmo identificador: o iPhone pede para apagá-lo ante
   - exporta e importa CSV.
 - **Ajustes:**
   - baterias (Ajustes › Baterias): até 8, com nome, Ah nominais, capacidade medida e a resistência aprendida;
+  - a USB-C desligar sozinha quando o aparelho terminar (ESP32 v10.5);
   - acender, apagar e alternar a tela do conversor; reiniciar a telinha se ela travar;
   - zerar contadores e marcar bateria cheia;
   - avisos e Live Activity;
@@ -184,13 +199,16 @@ Release), e o Bark avisa; o da AltStore, sem assinatura e sem o relógio, vai pa
 
 - O número da build é o da execução do Actions. Não renomeie o `build-ipa.yml`: a contagem voltaria para 1 e o servidor
   recusaria a build por ser "mais velha".
+- "Re-run" numa execução que já terminou falha no fim, no Release (ele já existe). Para tentar de novo, faça outro push ou
+  Actions › Gerar o IPA (AltStore e link assinado) › Run workflow.
 - O Claude não grava dentro de `.github`: um workflow novo chega em `..\PARA-A-PASTA-.github-workflows\` e você move com
   `Move-Item`.
 
 ## Protocolo (resumo; detalhes em ../esp32/FASE2.md)
 
 - Serviço `a1d50001-7c3e-4b8a-9d2f-5e6c0b4a3d21`, anunciado como `DW-USBC`.
-- `a1d50002`: read + notify, 1 vez por segundo, pacote binário v1 (58 bytes; 68 no ESP32 v7, 82 na v8, 84 na v8.1, 99 na v9).
+- `a1d50002`: read + notify, 1 vez por segundo, pacote binário v1 (58 bytes; 68 no ESP32 v7, 82 na v8, 84 na v8.1, 99 na v9,
+  146 na v9.9, 150 na v10.5).
 - `a1d50003`: write, 1 byte (e alguns com parâmetros; o texto vai em pedaços `60`/`61`/`62`, ver FASE2.md).
   - `01` alterna a tela, `02` acende, `03` apaga;
   - `04` zera a energia, `05` marca bateria cheia, `06` reinicia a telinha (U2);

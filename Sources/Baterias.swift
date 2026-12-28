@@ -51,7 +51,8 @@ struct SeletorBateria: View {
                 }
             }
             if conv.perfilFixo == nil, let t = conv.tel, t.esp32v8, !t.perfilConfirmado {
-                Text("Confirma quando um aparelho ou o carregador puxar 1 A ou mais")
+                Text(t.proprioW == nil ? "Confirma quando um aparelho ou o carregador puxar 1 A ou mais"
+                                       : "Confirma quando passar 1 A ou mais, ou depois de uns 25% de uso")
             }
             Button {
                 editar = true
@@ -117,7 +118,8 @@ struct BateriasView: View {
                     Text("Encaixada agora")
                 } footer: {
                     Text("A resistência sai das mudanças de carga (ligar ou tirar um aparelho). A capacidade estimada "
-                         + "aparece depois de uns 15% de uso, comparando a tensão em repouso com a carga que passou.")
+                         + "aparece depois de uns \(t.proprioW == nil ? 15 : 25)% de uso, comparando a tensão da bateria com a "
+                         + "carga que passou.")
                 }
             }
 
@@ -174,7 +176,8 @@ struct BateriasView: View {
     private func emUso(_ t: Telemetria) -> String {
         let nome = conv.perfilEmUso?.nome ?? "—"
         if conv.perfilFixo != nil { return "\(nome) (escolhida)" }
-        return t.perfilConfirmado ? "\(nome) (detectada)" : "\(nome) (a confirmar: falta passar 1 A ou mais)"
+        if t.perfilConfirmado { return "\(nome) (detectada)" }
+        return "\(nome) (a confirmar: falta passar 1 A\(t.proprioW == nil ? " ou mais" : ", ou 25% de uso"))"
     }
 
     private func detalhe(_ p: PerfilBateria) -> String {

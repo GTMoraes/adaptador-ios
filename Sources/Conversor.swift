@@ -408,6 +408,11 @@ final class Conversor: NSObject, ObservableObject {
         enviarBytes([0x4C, 3, UInt8(max(10, min(100, ms / 10)))])
     }
 
+    /// ESP32 v10.5: a USB-C desliga sozinha quando o aparelho termina. O ESP32 guarda a escolha.
+    func definirUsbcAutomatica(_ ligada: Bool) {
+        enviarBytes([0x4D, ligada ? 1 : 0])
+    }
+
     /// ESP32 v10: um toque pelo transistor do pino 10; a telinha tem que contar (confirma a montagem).
     func testarFio() {
         enviarBytes([0x4C, 2])
@@ -802,7 +807,9 @@ final class Conversor: NSObject, ObservableObject {
             let cheia = (s.socInicio ?? 0) >= 97 || Double(pri.vbat10mV) / 100 >= 20.3
             let cortou = Double(ult.vbat10mV) / 100 < Self.vVazia + 0.3
             guard cheia, cortou else { continue }
-            registraMedida(perfil: Int(s.perfil), id: id, wh: s.whBatSaiu, data: s.inicio ?? fim)
+            // o que o próprio adaptador gastou nesse tempo também saiu da bateria (o ESP32 v10.5 desconta da %)
+            let proprio = s.registros.reduce(0.0) { $0 + $1.whProprio }
+            registraMedida(perfil: Int(s.perfil), id: id, wh: s.whBatSaiu + proprio, data: s.inicio ?? fim)
         }
         if mudou { UserDefaults.standard.set(Array(vistas), forKey: chave) }
     }

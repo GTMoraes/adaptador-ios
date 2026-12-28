@@ -122,7 +122,17 @@ struct Telemetria: Equatable {
     /// ESP32 v10.2: aceita o "desligar e ligar" (4C 03); bit 7 do byte 145.
     var usbcReinicia = false
     var usbcControle: Bool { usbcModo != nil && usbcU2Aperta }
-    var usbcDesligada: Bool { usbcModo == 2 }
+    /// Desligada por você (app ou dois toques no botão) ou sozinha (v10.5).
+    var usbcDesligada: Bool { usbcModo == 2 || usbcDesligouSozinha }
+    /// ESP32 v10.5: a USB-C desliga sozinha quando o aparelho termina (média abaixo de 0,4 W por 15 min).
+    /// `usbcAutomatica` é a chave (nil = ESP32 antigo); `usbcAutoEmMin`, quanto falta se continuar assim.
+    var usbcAutomatica: Bool? = nil
+    var usbcDesligouSozinha = false
+    var usbcAutoEmMin: Int? = nil
+    /// ESP32 v10.5: o que o próprio adaptador gasta agora (W; nil = ESP32 antigo) e desde que a bateria foi encaixada
+    /// (Wh). Estimado: não passa por nenhum contador, mas sai da bateria.
+    var proprioW: Double? = nil
+    var proprioWh = 0.0
     var tlsDiagnostico: String? {
         if envioHttp {
             switch tlsErro {
@@ -205,7 +215,7 @@ struct Telemetria: Equatable {
     var u2GravaPct = 0
     var socPelaEnergia = false
     /// 1 começou pela tensão, 2 contando desde a carga completa, 3 desde o corte da descarga,
-    /// 4 (v9.6) corrigida pela tensão depois de um descanso
+    /// 4 (v9.6) corrigida pela tensão depois de um descanso (v10.5: também em uso)
     var socRef = 0
     /// a % do U2, pela tensão (guardada quando `soc` é a pela energia)
     var socTensao: Double? = nil
@@ -480,6 +490,15 @@ struct Telemetria: Equatable {
             t.fioConferindo = b[145] & 64 != 0
             t.usbcReinicia = b[145] & 128 != 0
         }
+        if b.count >= 150 {                               // ESP32 v10.5: gasto próprio e "desliga sozinha"
+            t.proprioW = Double(b[104]) / 100
+            t.proprioWh = Double(u32(146)) / 1000
+            if b[137] & 128 != 0 {
+                t.usbcAutomatica = b[137] & 64 != 0
+                t.usbcDesligouSozinha = b[137] & 32 != 0
+                t.usbcAutoEmMin = b[114] == 255 ? nil : Int(b[114])
+            }
+        }
         return t
     }
 }
@@ -553,6 +572,11 @@ enum Fmt {
     static func wh(_ x: Double) -> String { n(x, x >= 100 ? 0 : (x >= 10 ? 1 : 2)) + " Wh" }
     static func mah(_ x: Double) -> String { String(Int(x.rounded())) + " mAh" }
     static func pct(_ x: Double) -> String { n(x, 0) + "%" }
+
+    /// Uma previsão: de dois dias em diante, em dias.
+    static func prazo(_ s: TimeInterval) -> String {
+        s >= 48 * 3600 ? "\(Int((s / 86400).rounded())) dias" : duracao(s)
+    }
 
     static func duracao(_ s: TimeInterval) -> String {
         let total = Int(max(0, s))

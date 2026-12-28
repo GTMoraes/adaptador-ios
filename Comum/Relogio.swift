@@ -149,12 +149,14 @@ struct AjustesRelogio: Equatable, Sendable {
 
 extension Telemetria {
     /// Energia restante (Wh) e tempo (s): alimentando, até acabar; carregando, até encher.
-    /// `p` = potência líquida da bateria (W, + entrando, − saindo), de preferência a média de um minuto.
+    /// `p` = potência líquida da bateria (W, + entrando, − saindo), de preferência a média de um minuto. O que o próprio
+    /// adaptador gasta (ESP32 v10.5) entra na conta: numa carga leve, é a maior parte.
     func estimativa(capacidadeWh: Double, potencia p: Double) -> (restanteWh: Double, tempo: TimeInterval?)? {
         guard socValida else { return nil }
         let restante = restanteWh ?? capacidadeWh * soc / 100          // ESP32 v8: pela energia
-        if carregando { return (restante, p > 1 ? max(0, capacidadeWh - restante) / p * 3600 : nil) }
-        if descarregando, p < -1 { return (restante, restante / -p * 3600) }
+        let entra = p - (proprioW ?? 0)
+        if carregando { return (restante, entra > 1 ? max(0, capacidadeWh - restante) / entra * 3600 : nil) }
+        if descarregando, entra < (proprioW == nil ? -1 : -0.05) { return (restante, restante / -entra * 3600) }
         return (restante, nil)
     }
 }

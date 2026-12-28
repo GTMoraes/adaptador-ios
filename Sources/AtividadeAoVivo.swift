@@ -366,8 +366,9 @@ final class AtividadeAoVivo: ObservableObject {
         let agora = Date()
         let ativo = estado == AdaptadorAtributos.alimentando || estado == AdaptadorAtributos.carregando
 
-        // Previsão ancorada: só muda com o estado ou quando erra por mais de 3 min.
-        if !ativo || t.cargaCompleta || tempo == nil {
+        // Previsão ancorada: só muda com o estado ou quando erra por mais de 3 min. Ela aparece como hora ("até 22:08"):
+        // de um dia para o outro não diria nada.
+        if !ativo || t.cargaCompleta || (tempo ?? .infinity) > 23 * 3600 {
             ancoraFim = nil
             ancoraInicio = nil
         } else if let tempo {

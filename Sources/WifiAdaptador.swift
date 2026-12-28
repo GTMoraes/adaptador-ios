@@ -23,7 +23,7 @@ struct RedeVista: Identifiable, Equatable {
 struct ConfigWifi: Codable, Equatable {
     var redes: [RedeWifi] = []
     var usarRedes = true
-    var redePropria = true
+    var redePropria = false          // gasta mais que o resto do adaptador junto: só para quem ligar
     var apNome = "Adaptador-USBC"
     var apMin = 60
     /// Versão mandada ao ESP32 (ele devolve no pacote). 0 = nunca salva neste iPhone.
@@ -308,7 +308,9 @@ struct WifiView: View {
                 if !t.wifiDesligadoApp && t.wifiModo != 2 {
                     Button {
                         avisoManual = conv.wifiManual(2)
-                            ? "Ligando: rede de casa se estiver por perto; senão, a rede própria por \(cfg.apMin == 0 ? 15 : cfg.apMin) min."
+                            ? (t.redePropriaLigada
+                               ? "Ligando: rede de casa se estiver por perto; senão, a rede própria por \(cfg.apMin == 0 ? 15 : cfg.apMin) min."
+                               : "Procurando a rede de casa. A rede própria está desligada, então ela não abre.")
                             : "Só pelo Bluetooth, perto do adaptador."
                     } label: {
                         Label("Ligar o Wi-Fi agora", systemImage: "wifi")
@@ -419,6 +421,13 @@ struct WifiView: View {
     private var redePropria: some View {
         Section {
             Toggle("Rede própria aberta", isOn: $cfg.redePropria)
+            if let t = conv.tel, t.wifi != nil {
+                Linha(rotulo: "No adaptador", valor: t.redePropriaLigada ? "ligada" : "desligada")
+                if t.redePropriaLigada != cfg.redePropria {
+                    Text("Falta mandar: toque em \"Salvar e mandar ao adaptador\", no fim desta tela.")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+            }
             if cfg.redePropria {
                 TextField("Nome da rede", text: $cfg.apNome)
                     .autocorrectionDisabled()
@@ -431,10 +440,11 @@ struct WifiView: View {
         } header: {
             Text("Sem rede conhecida por perto")
         } footer: {
-            Text("Só liga depois de uma carga ou descarga (encaixar a bateria não liga) e fica no ar durante o uso e "
-                 + "pelo tempo escolhido depois; o adaptador não dorme nesse tempo. Ao conectar, a página abre "
-                 + "sozinha; se fechar, toque em \"Usar Sem Internet\" para continuar conectado. Gasto: ~0,6 W com o "
-                 + "Bluetooth, ~1% da bateria de 4 Ah (2% da de 2 Ah) por hora.")
+            Text("Desligada, o adaptador nunca abre rede (só a da atualização, quando você pede). Ligada, ela sobe depois de "
+                 + "uma carga ou descarga (encaixar a bateria não liga) e fica no ar durante o uso e pelo tempo escolhido "
+                 + "depois; o adaptador não dorme nesse tempo. Ao conectar, a página abre sozinha; se fechar, toque em "
+                 + "\"Usar Sem Internet\" para continuar conectado. Gasto: ~0,4 W a mais que sem ela, ~0,7% da bateria de "
+                 + "4 Ah (1,3% da de 2 Ah) por hora.")
         }
     }
 

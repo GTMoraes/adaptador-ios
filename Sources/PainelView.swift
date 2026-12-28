@@ -99,7 +99,7 @@ struct PainelView: View {
     private func textoEstimativa(_ e: (restanteWh: Double, tempo: TimeInterval?), _ t: Telemetria) -> String {
         var s = "≈ \(Fmt.wh(e.restanteWh)) na bateria"
         if let tempo = e.tempo {
-            s += t.carregando ? " · cheia em ~\(Fmt.duracao(tempo))" : " · dura ~\(Fmt.duracao(tempo))"
+            s += t.carregando ? " · cheia em ~\(Fmt.prazo(tempo))" : " · dura ~\(Fmt.prazo(tempo))"
         }
         let p = conv.perfilEmUso
         let base = "bateria \(p?.nome ?? "?")" + (p?.medidaWh != nil ? ", medida" : ", nominal")
@@ -108,16 +108,16 @@ struct PainelView: View {
             switch t.socRef {
             case 2: origem = "% pela energia, desde a carga completa"
             case 3: origem = "% pela energia, desde a bateria vazia"
-            case 4: origem = "% pela energia, acertada pela tensão depois de um descanso"
+            case 4: origem = "% pela energia, acertada pela tensão"
             default: origem = "% pela energia (começou pela tensão)"
             }
         }
         var r = s + "\n(\(base): \(Fmt.wh(conv.capacidadeWh)) · \(origem))"
-        // ESP32 v9.6: parado 1 h ou mais, a % pela energia discordou da tensão em mais de 8 pontos
+        // ESP32 v9.6: a % pela energia discordou da tensão (parado há 1 h, 8 pontos; v10.5: em uso, 15 pontos)
         if let de = t.correcaoDe, t.correcaoHaMin < 24 * 60 {
             let quando = Date().addingTimeInterval(-Double(t.correcaoHaMin) * 60)
             r += "\nCorrigida pela tensão às \(quando.formatted(date: .omitted, time: .shortened)): \(de)% → \(t.correcaoPara)%"
-                + " (o adaptador gasta um pouco parado e nenhum contador vê)"
+                + (t.proprioW == nil ? " (o adaptador gasta um pouco parado e nenhum contador vê)" : "")
         }
         return r
     }
@@ -161,8 +161,14 @@ struct PainelView: View {
         let texto: String
         if t.usbcFalhou && pedida == nil {
             texto = "O toque no botão não fez efeito. Tente de novo ou use o botão do conversor."
+        } else if !ligada && pedida == nil && t.usbcDesligouSozinha {        // v10.5
+            texto = "Desligou sozinha: o aparelho terminou. Um toque no botão do conversor liga de novo; "
+                + "por aqui, só enquanto o adaptador está acordado."
         } else if !ligada {
             texto = "Um toque no botão do conversor liga de novo. Desligada, o ESP32 não dorme."
+        } else if let m = t.usbcAutoEmMin, pedida == nil {
+            texto = m <= 1 ? "Quase nada passando: desliga sozinha em 1 min."
+                : "Quase nada passando: desliga sozinha em \(m) min, se continuar assim."
         } else {
             texto = t.usbcReinicia
                 ? "↻ desliga e liga de novo. Dois toques no botão do conversor também desligam."
@@ -265,6 +271,9 @@ struct PainelView: View {
             Linha(rotulo: "Saiu pela USB-C", valor: Fmt.wh(t.eSaiuC))
             if t.usbaV != nil { Linha(rotulo: "Saiu pela USB-A", valor: Fmt.wh(t.eSaiuA)) }
             Linha(rotulo: "Entrou pela USB-C", valor: Fmt.wh(t.eEntrouC))
+            if let w = t.proprioW {                                          // v10.5
+                Linha(rotulo: "Gasto próprio", valor: "≈ \(Fmt.wh(t.proprioWh)) · agora \(Fmt.w(w))")
+            }
             Linha(rotulo: "Tempo ligado", valor: Fmt.duracao(TimeInterval(t.uptimeU2)))
         }
     }

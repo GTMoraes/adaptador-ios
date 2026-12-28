@@ -135,8 +135,9 @@ private struct Topo: View {
 
     private var entrou: Bool { t.eEntrouBat >= 0.01 }
 
-    /// "1h 29min", "12 min".
+    /// "1h 29min", "12 min", "6 dias".
     private static func tempo(_ s: TimeInterval) -> String {
+        if s >= 48 * 3600 { return Fmt.prazo(s) }
         let m = Int((s / 60).rounded())
         return m >= 60 ? "\(m / 60)h \(String(format: "%02d", m % 60))min" : "\(max(1, m)) min"
     }
@@ -184,7 +185,9 @@ private struct SaidaUsbc: View {
                         else { Image(systemName: "power").font(.system(size: 17, weight: .semibold)) }
                         VStack(alignment: .leading, spacing: -1) {
                             Text("USB-C").font(.system(size: 14, weight: .semibold))
-                            Text(ligada ? "ligada" : "desligada").font(.system(size: 11)).foregroundStyle(.secondary)
+                            Text(ligada ? "ligada" : sozinha ? "desligou sozinha" : "desligada")
+                                .font(.system(size: 11)).foregroundStyle(.secondary)
+                                .lineLimit(1).minimumScaleFactor(0.8)
                         }
                     }
                     .frame(maxWidth: .infinity, minHeight: 34)
@@ -217,6 +220,8 @@ private struct SaidaUsbc: View {
         if case .usbc(let liga) = c.enviando { return liga }
         return !t.usbcDesligada
     }
+    /// ESP32 v10.5: o aparelho terminou e o adaptador desligou a saída.
+    private var sozinha: Bool { t.usbcDesligouSozinha && !mudando }
     private var mudando: Bool { if case .usbc = c.enviando { return true } else { return false } }
     private var reiniciando: Bool { if case .reiniciarUsbc = c.enviando { return true } else { return false } }
 }
@@ -292,6 +297,7 @@ private struct Energia: View {
                 linha("Entrou nela", Fmt.wh(t.eEntrouBat))
                 linha("Pela USB-C", Fmt.wh(t.eSaiuC))
                 if t.usbaV != nil { linha("Pela USB-A", Fmt.wh(t.eSaiuA)) }
+                if t.proprioW != nil { linha("Gasto próprio", "≈ " + Fmt.wh(t.proprioWh)) }
                 if let e = t.eficiencia { linha("Eficiência", Fmt.pct(e * 100)) }
                 if !c.retrato.bateria.isEmpty { linha("Bateria", c.retrato.bateria) }
             }

@@ -399,8 +399,12 @@ final class MotorAlertas {
                     texto += ". Entregou \(Fmt.wh(wh))\(portasTxt) em \(Fmt.duracao(dur))."
                     saida.append(Alerta(id: "parousaida", titulo: "Bateria esgotada", texto: texto))
                 } else {
-                    saida.append(Alerta(id: "parousaida", titulo: "Parou de alimentar o aparelho",
-                                        texto: "Entregou \(Fmt.wh(wh))\(portasTxt) em \(Fmt.duracao(dur)). Bateria em \(Fmt.pct(t.soc))."))
+                    // v10.5: foi o ESP32 que desligou a saída, porque o aparelho não puxava mais nada
+                    let sozinha = t.usbcDesligouSozinha
+                    saida.append(Alerta(id: "parousaida",
+                                        titulo: sozinha ? "O aparelho terminou: desliguei a USB-C" : "Parou de alimentar o aparelho",
+                                        texto: "Entregou \(Fmt.wh(wh))\(portasTxt) em \(Fmt.duracao(dur)). Bateria em \(Fmt.pct(t.soc))."
+                                            + (sozinha ? " Um toque no botão do conversor liga de novo." : "")))
                 }
             }
             if s.tipo == .carregando, prefs.parouEntrada, dur >= 30, !avisouCheia {

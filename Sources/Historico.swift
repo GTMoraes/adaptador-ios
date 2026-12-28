@@ -27,6 +27,13 @@ struct Registro: Hashable {
     /// O IP2366 disse que a carga completou (no fim deste minuto).
     var cheia: Bool { flags & 0x04 != 0 }
     var cobreSono: Bool { flags & 0x08 != 0 }
+    /// O que o próprio adaptador gastou nesse tempo (Wh, estimado como no ESP32 v10.5: 0,3 W com quase nada passando,
+    /// 0,8 W em uso). Nenhum contador vê.
+    var whProprio: Double {
+        guard !cobreSono, dur > 0 else { return 0 }
+        let w = Double(eBatSai) * 3.6 / Double(dur)
+        return (w >= 0.3 ? 0.8 : 0.3) * Double(dur) / 3600
+    }
     /// ESP32 v9.4: a USB-A foi usada: eBatSai inclui a estimativa da bateria para ela (na v9.4, eCSai
     /// também incluía o que saiu por ela).
     var usbA: Bool { flags & 0x40 != 0 }

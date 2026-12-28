@@ -10,6 +10,7 @@ struct AjustesView: View {
     @State private var confirmarReinicio = false
     @State private var confirmarAtualizacao = false
     @State private var ventPendente: (modo: Int, ate: Date)?
+    @State private var autoPendente: (liga: Bool, ate: Date)?      // v10.5: até o pacote confirmar
     @State private var confirmarU2Nova = false
     @State private var confirmarU2Volta = false
 
@@ -18,6 +19,7 @@ struct AjustesView: View {
             Form {
                 bateria
                 wifi
+                saidaUsbc
                 telaDoConversor
                 ventoinha
                 contadores
@@ -221,6 +223,40 @@ struct AjustesView: View {
         }
     }
 
+    // MARK: a USB-C desliga sozinha (ESP32 v10.5)
+
+    private var usbcAutomatica: Bool {
+        if let p = autoPendente, p.ate > Date() { return p.liga }
+        return conv.tel?.usbcAutomatica ?? false
+    }
+
+    private var saidaUsbc: some View {
+        Section {
+            Toggle("Desligar sozinha quando o aparelho terminar", isOn: Binding(
+                get: { usbcAutomatica },
+                set: { liga in
+                    autoPendente = (liga: liga, ate: Date().addingTimeInterval(8))
+                    conv.definirUsbcAutomatica(liga)
+                }))
+                .disabled(conv.tel?.usbcAutomatica == nil || conv.tel?.usbcControle != true)
+        } header: {
+            Text("Saída USB-C")
+        } footer: {
+            Text(rodapeSaidaUsbc)
+        }
+    }
+
+    private var rodapeSaidaUsbc: String {
+        guard let t = conv.tel else { return "Aparece quando o adaptador estiver conectado." }
+        guard t.usbcAutomatica != nil else { return "Precisa do ESP32 v10.5 (atualize por Wi-Fi)." }
+        guard t.usbcControle else { return "Precisa do transistor no botão (Botão do conversor, mais abaixo)." }
+        var s = "Com um aparelho plugado, mesmo cheio, o adaptador fica acordado e vai gastando a bateria. Com a chave ligada, "
+        s += "se passar menos de 0,4 W em média por 15 min, ele desliga a USB-C e dorme 30 min depois. Um toque no botão do "
+        s += "conversor liga de novo. Desligue a chave para alimentar algo que puxa muito pouco, como uma luz fraca, ou para "
+        s += "o iPhone que para em 80% e completa mais tarde."
+        return s
+    }
+
     private var checagem: some View {
         Section {
             if let s = conv.tel?.sonoEmMinRaw {                // ESP32 v9.7
@@ -248,7 +284,9 @@ struct AjustesView: View {
     private var rodapeSono: String {
         guard let t = conv.tel, t.intervaloMin != nil else { return "Precisa do ESP32 v6 (atualize por Wi-Fi)." }
         var s = ""
-        if t.esp32v97 { s += "Acordado, ele dorme 30 min depois de tudo parar (com a saída USB-C desligada, não dorme). " }
+        if t.esp32v97 {
+            s += "Acordado, ele dorme 30 min depois de tudo parar (com a saída USB-C desligada por você, não dorme). "
+        }
         s += "Dormindo, o ESP32 acorda nesse intervalo para ver se começou uma carga ou descarga "
         s += "(além do botão e do carregador, pelos fios 3 e 4). Cada checagem dura ~1,5 s: "
         s += "a cada 2 min, ~1% da bateria em duas semanas; a cada 30 min, quase nada."
