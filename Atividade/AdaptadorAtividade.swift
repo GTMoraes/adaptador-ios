@@ -250,60 +250,72 @@ private struct CartaoBloqueio: View {
 
 // MARK: - Relógio (Smart Stack)
 
-/// A % num anel; ao lado, a potência, V e A da porta, os Wh da sessão e quando acaba.
+/// No alto, a % num anel e, ao lado, a potência e V e A da porta. Embaixo, na largura toda, os Wh da sessão e até quando vai.
+/// Cada linha é um texto só, de tamanho fixo: se faltar largura, ela encolhe inteira em vez de cortar com "…".
 private struct CartaoRelogio: View {
     let context: ActivityViewContext<AdaptadorAtributos>
+
     var body: some View {
         let s = context.state
-        let ativo = s.estado == AdaptadorAtributos.alimentando || s.estado == AdaptadorAtributos.carregando
-        HStack(spacing: 10) {
-            ZStack {
-                Circle().stroke(Visual.cor(s).opacity(0.28), lineWidth: 5)
-                Circle()
-                    .trim(from: 0, to: F.fracao(s))
-                    .stroke(Visual.cor(s), style: StrokeStyle(lineWidth: 5, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                Text(F.soc(s))
-                    .font(.system(size: 15, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .padding(.horizontal, 6)
-            }
-            .frame(width: 48, height: 48)
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 4) {
-                    Image(systemName: Visual.icone(s)).foregroundStyle(Visual.cor(s))
-                    Text(ativo ? F.w(s.pUsbc) : Visual.rotulo(s)).monospacedDigit()
-                }
-                .font(.system(.headline, design: .rounded))
-                if ativo {
-                    Text("\(F.v(s.vUsbc)) · \(F.a(s.iUsbc))")
-                        .font(.footnote)
-                        .monospacedDigit()
-                    HStack(spacing: 3) {
-                        Text(F.wh(s.energiaSessao)).monospacedDigit()
-                        if context.isStale {
-                            Text("·")
-                            Image(systemName: "clock")
-                            Text(s.atualizado, style: .time)
-                        } else if Visual.mostraFim(s), let fim = s.fim {
-                            Text("· \(Visual.rotuloFim(s))")
-                            Text(fim, style: .time)
-                        }
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 10) {
+                anel(s)
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 4) {
+                        Image(systemName: Visual.icone(s)).foregroundStyle(Visual.cor(s))
+                        Text(emUso ? F.w(s.pUsbc) : Visual.rotulo(s)).monospacedDigit()
                     }
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                } else if let r = s.resumo {
-                    Text(r).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
-                } else {
-                    Text("bateria em \(F.v(s.vBat))").font(.caption2).foregroundStyle(.secondary)
+                    .font(.system(size: emUso ? 18 : 15, weight: .semibold, design: .rounded))
+                    Text(emUso ? "\(F.v(s.vUsbc)) · \(F.a(s.iUsbc))" : "bateria \(F.v(s.vBat))")
+                        .font(.system(size: 13))
+                        .monospacedDigit()
                 }
+                Spacer(minLength: 0)
             }
-            .minimumScaleFactor(0.75)
-            Spacer(minLength: 0)
+            if let r = rodape(s) {
+                Text(r)
+                    .font(.system(size: 13, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
         }
         .lineLimit(1)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
+        .minimumScaleFactor(0.6)
+        .padding(.horizontal, 8)      // na altura não: ~61 pt de conteúdo já cabem centrados no cartão de 77 a 83 pt
+    }
+
+    private var emUso: Bool {
+        context.state.estado == AdaptadorAtributos.alimentando || context.state.estado == AdaptadorAtributos.carregando
+    }
+
+    private func anel(_ s: EstadoLA) -> some View {
+        ZStack {
+            Circle().stroke(Visual.cor(s).opacity(0.28), lineWidth: 5)
+            Circle()
+                .trim(from: 0, to: F.fracao(s))
+                .stroke(Visual.cor(s), style: StrokeStyle(lineWidth: 5, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            Text(F.soc(s))
+                .font(.system(size: s.soc >= 99.5 ? 10.5 : 13, weight: .bold, design: .rounded))
+                .monospacedDigit()
+        }
+        .frame(width: 42, height: 42)
+    }
+
+    /// "saíram 7,5 Wh · até 22:08", "+23,4 Wh · cheia 22:08", ou desde quando não chega nada.
+    private func rodape(_ s: EstadoLA) -> String? {
+        if context.isStale || s.estado == AdaptadorAtributos.semConexao { return "sem dados desde \(hora(s.atualizado))" }
+        guard emUso else { return s.resumo }
+        let carregando = s.estado == AdaptadorAtributos.carregando
+        let energia = "\(carregando ? "+" : "saíram ")\(F.n(s.energiaSessao, 1)) Wh"
+        if s.cheia { return "\(energia) · cheia" }
+        guard Visual.mostraFim(s), let fim = s.fim else { return energia }
+        return "\(energia) · \(carregando ? "cheia" : "até") \(hora(fim))"
+    }
+
+    private func hora(_ d: Date) -> String {
+        let c = Calendar.current.dateComponents([.hour, .minute], from: d)
+        return String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
     }
 }
 

@@ -157,16 +157,16 @@ app-ios/                          ← esta pasta é o repositório (GTMoraes/ada
 
 ## Uma vez só
 
-1. **developer.apple.com › Identifiers › + › App IDs › App**, Bundle ID **Explicit** `com.gtm.adaptador.watchkitapp`,
-   descrição "Adaptador Relogio", sem marcar nada. Os outros dois já existem: `com.gtm.adaptador` (com Push Notifications) e
-   `com.gtm.adaptador.atividade`.
-2. **GitHub › adaptador-ios › Settings › Secrets and variables › Actions**: `APPS_ENVIO`, o mesmo dos outros apps (WSL do
+1. **GitHub › adaptador-ios › Settings › Secrets and variables › Actions**: `APPS_ENVIO`, o mesmo dos outros apps (WSL do
    GT-SRV: `python3 ~/apps-iphone/preparar-apps.py --ver`, já copia). Os outros quatro já estão lá: `ASC_KEY_ID`,
    `ASC_ISSUER_ID`, `ASC_KEY_P8` e `APPLE_TEAM_ID`.
-3. **Primeira instalação:** o Bark manda "Adaptador: instale por aqui". Abra no Safari › Instalar. O app do TestFlight tem
+2. **Primeira instalação:** o Bark manda "Adaptador: instale por aqui". Abra no Safari › Instalar. O app do TestFlight tem
    de sair antes (veja "App recém-instalado").
-4. **Relógio:** se o app não aparecer sozinho, iPhone › app Watch › Apps Disponíveis › Instalar. Na primeira vez que abrir,
+3. **Relógio:** se o app não aparecer sozinho, iPhone › app Watch › Apps Disponíveis › Instalar. Na primeira vez que abrir,
    permita o Bluetooth.
+
+O App ID do relógio (`com.gtm.adaptador.watchkitapp`) não precisa ser criado à mão: o build cria. Os outros dois já existem:
+`com.gtm.adaptador`, com Push Notifications, e `com.gtm.adaptador.atividade`.
 
 ## Dia a dia
 

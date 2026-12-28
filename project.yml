@@ -73,8 +73,7 @@ targets:
               - adaptador
     scheme: {}
 
-  # Extensão da Live Activity. Precisa do seu próprio App ID no developer.apple.com:
-  # com.gtm.adaptador.atividade (sem nenhuma capability).
+  # Extensão da Live Activity. App ID próprio: com.gtm.adaptador.atividade (sem nenhuma capability).
   AdaptadorAtividade:
     type: app-extension
     platform: iOS
@@ -97,8 +96,8 @@ targets:
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
 
-  # 1.1: o app do relógio. O identificador TEM de começar pelo do iPhone, e o App ID
-  # com.gtm.adaptador.watchkitapp precisa existir na conta (sem capability).
+  # 1.1: o app do relógio. O identificador TEM de começar pelo do iPhone. O App ID
+  # com.gtm.adaptador.watchkitapp não se cria à mão: a assinatura do link cria sozinha.
   AdaptadorRelogio:
     type: application
     platform: watchOS
