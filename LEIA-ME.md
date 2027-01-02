@@ -31,6 +31,39 @@ iPhone passam só as ações da lista (`Acao`, em `Comum/Relogio.swift`). O roda
 A **Atividade ao Vivo** no Smart Stack ganhou um layout próprio (%, W, V, A, Wh da sessão e a hora em que acaba), e o toque
 nela abre o app do relógio.
 
+## Versão 1.3: a Live Activity aparece com o app fechado
+
+Até a 1.2 só o app aberto podia criá-la, e o iOS não acordava o app depois de tirá-lo da memória. Agora, ao conectar um
+aparelho ou o carregador, ela aparece sozinha no iPhone e no relógio (Conjunto Inteligente), por dois caminhos:
+
+1. **Pelo Bluetooth.** O iPhone fica com um pedido de conexão pendente, que é do iOS, não do app. O adaptador acorda e
+   anuncia; o iOS conecta e abre o app em segundo plano (`CBCentralManagerOptionRestoreIdentifierKey`). O app espera 6 s (a
+   negociação do USB-C) e pede ao Worker (`POST /la`, `comeca`), que pede à Apple que comece a atividade (push-to-start).
+2. **Pelo Wi-Fi do adaptador.** O Worker vê a carga ou a descarga começar nos envios do ESP32 e pede sozinho. Serve com o
+   iPhone longe.
+
+Os dois podem pedir ao mesmo tempo: o Worker só manda uma vez. Se não der (iPhone sem internet, a Apple recusou, ou aceitou
+e nada apareceu em 25 s), chega o convite de antes: uma notificação, um toque, e ela começa.
+
+**Quando começa:** na hora para o carregador e para um aparelho depois de 15 min sem nada saindo. Com menos que isso, só
+depois de 0,3 Wh: um aparelho já cheio puxa um pouquinho de tempos em tempos. Dispensou? Não volta até a próxima sessão.
+
+**Precisa de:**
+- **abrir o app uma vez depois de instalar ou atualizar.** O iOS não acorda um app atualizado que ainda não foi aberto, e o
+  código de início da Apple vem nessa hora;
+- **não fechar o app deslizando para cima.** O iOS entende como "não me acorde mais". O Worker ainda começa a atividade
+  quando o adaptador está no Wi-Fi, mas sem o app ela não recebe os números seguintes;
+- **abrir o app de novo depois de desligar o Bluetooth** (Ajustes, Central de Controle ou modo avião). Com o app fora da
+  memória, o iOS 26 só volta a acordar quem foi pareado pelo AccessorySetupKit (TN3115 da Apple), que este app não usa;
+- o `worker.js` novo publicado. Ajustes › Live Activity diz "Pronta para começar com o app fechado", ou o que falta.
+
+**No relógio** ela vem do iPhone, sem Bluetooth próprio. Para saltar à frente do mostrador: relógio › Ajustes › Conjunto
+Inteligente › Atividades ao Vivo › "Inicie as Atividades ao Vivo Automaticamente". O iOS não deixa um app se abrir sozinho
+na tela, nem no iPhone nem no relógio; um toque na atividade abre.
+
+O app também pode ser encerrado e acordado no meio de uma carga: a sessão (início, energia de partida, se foi dispensada) e
+os avisos ficam guardados, e a conta continua de onde estava. Com o adaptador fora do alcance, continua do que o Worker viu.
+
 ## Versão 1.2 (com o ESP32 v10.5)
 
 - **A USB-C desliga sozinha quando o aparelho termina** (Ajustes › Saída USB-C; já vem ligada). Menos de 0,4 W em média por
@@ -97,9 +130,8 @@ O app do TestFlight tem o mesmo identificador: o iPhone pede para apagá-lo ante
 - **Live Activity** (tela de bloqueio e Dynamic Island), no estilo do ChargeSpeed:
   - potência na USB-C, % da bateria, potência na bateria, tensão e corrente, eficiência, energia da sessão;
   - hora em que a bateria acaba (alimentando) ou enche (carregando), com contagem regressiva feita pelo próprio iOS;
-  - começa sozinha ao abrir o app com o conversor alimentando ou carregando (ou pelo botão no Painel e em Ajustes);
-  - com o app fechado, o iOS não deixa criá-la: no começo da carga ou da descarga chega um convite (notificação);
-    um toque abre o app e ela começa;
+  - começa sozinha ao conectar um aparelho ou o carregador, também com o app fechado (1.3), ou pelo botão no Painel e em
+    Ajustes; sem internet no iPhone, chega um convite (notificação) e um toque a começa;
   - ao terminar, mostra o resumo ("Entregou 12 Wh em 40 min") e some 5 min depois (ajustável), mesmo com o ESP32
     já dormindo; 10 min sem conexão também encerra; renovada ao abrir o app depois de 7 h.
   - no relógio, layout próprio (1.1);
@@ -132,7 +164,8 @@ encerra a Live Activity e não avisa de conexão perdida. Ele acorda quando o co
 carregador), e o app reconecta sozinho.
 
 Funciona com o app em segundo plano (`bluetooth-central`): o teste continua, os avisos chegam e a Live Activity anda
-com o iPhone bloqueado. Fechar o app à força (deslizar para cima no seletor) para tudo isso até abrir de novo.
+com o iPhone bloqueado. Se o iOS tirar o app da memória, ele o abre de novo quando o adaptador aparece ou manda um pacote
+(1.3). Fechar o app à força (deslizar para cima no seletor) para tudo isso até abrir de novo.
 
 ## Estrutura
 
@@ -140,7 +173,7 @@ com o iPhone bloqueado. Fechar o app à força (deslizar para cima no seletor) p
 app-ios/                          ← esta pasta é o repositório (GTMoraes/adaptador-ios, público)
 ├── project.yml                   XcodeGen: gera o .xcodeproj no GitHub Actions
 ├── Sources/                      o app do iPhone
-│   ├── AdaptadorApp.swift        entrada, abas, faixa de atualização e peças de tela
+│   ├── AdaptadorApp.swift        entrada (também em segundo plano, 1.3), abas, faixa de atualização e peças de tela
 │   ├── Telemetria.swift          pacote BLE, estados, formatação (também entra no relógio)
 │   ├── Conversor.swift           Bluetooth, estimativas, teste de capacidade, envio dos avisos
 │   ├── AppNovo.swift             1.1: o que um app recém-instalado busca, e o que responde ao relógio
@@ -152,7 +185,7 @@ app-ios/                          ← esta pasta é o repositório (GTMoraes/ada
 │   ├── WifiAdaptador.swift       redes, rede própria e acesso pela internet
 │   ├── Historico.swift           registros do ESP32, datas, exportar e importar
 │   ├── Alertas.swift             regras dos avisos (o que vira notificação e quando)
-│   ├── AtividadeAoVivo.swift     cria, atualiza e encerra a Live Activity
+│   ├── AtividadeAoVivo.swift     cria, recebe da Apple, atualiza e encerra a Live Activity
 │   ├── *View.swift               as telas
 │   ├── BuildInfo.swift           reescrito pelo workflow (também entra no relógio)
 │   └── Assets.xcassets           ícone (desenho original, gerado por ferramentas/icone.py)

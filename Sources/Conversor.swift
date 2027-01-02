@@ -220,6 +220,7 @@ final class Conversor: NSObject, ObservableObject {
         didSet {
             UserDefaults.standard.set(avisos, forKey: "avisos")
             if avisos { pedirPermissaoDeAvisos() }
+            registraInicio()
         }
     }
     /// Quais avisos estão ligados (tela Avisos).
@@ -303,8 +304,11 @@ final class Conversor: NSObject, ObservableObject {
         carregaPersistido()
         Historico.shared.aoAtualizar = { [weak self] in self?.avaliaTeste(); self?.aprendeCapacidadePeloHistorico() }
         motor.prefs = prefsAlertas
+        if let d = UserDefaults.standard.data(forKey: "motorSessao") { motor.retoma(d) }
         UNUserNotificationCenter.current().delegate = Notificador.shared
-        central = CBCentralManager(delegate: self, queue: .main)
+        // 1.3: com este nome, o iOS guarda o pedido de conexão e abre o app em segundo plano quando o adaptador aparece
+        central = CBCentralManager(delegate: self, queue: .main,
+                                   options: [CBCentralManagerOptionRestoreIdentifierKey: "com.gtm.adaptador.central"])
         remoto.aoMudar = { [weak self] e in self?.remotoMudou(e) }
         remoto.aoReceberTel = { [weak self] d, vivo in self?.recebeuRemoto(d, aoVivo: vivo) }
         remoto.aoReceberStatus = { [weak self] j, vivo in self?.recebeuStatusRemoto(j, aoVivo: vivo) }
@@ -312,9 +316,18 @@ final class Conversor: NSObject, ObservableObject {
         remoto.aoReceberHist = { [weak self] h in self?.histRemoto(h) }
         remoto.aoReceberLA = { [weak self] l in self?.laRemota = Conversor.textoLA(l) }
         AtividadeAoVivo.shared.aoMudarToken = { [weak self] atual, antes in self?.avisaLA(token: atual, anterior: antes) }
+        AtividadeAoVivo.shared.aoMudarInicio = { [weak self] in self?.registraInicio() }
+        AtividadeAoVivo.shared.aoPrecisarComecar = { [weak self] s, t in self?.pedeInicio(s, t) }
+        AtividadeAoVivo.shared.aoNaoAparecer = { [weak self] t in self?.convidarAoVivo(t) }
+        AtividadeAoVivo.shared.aoAparecer = { Conversor.tiraConvite() }
         let nc = NotificationCenter.default
         nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.emPrimeiroPlano = false; self?.avaliaRemoto(); self?.avisaLA() }
+            Task { @MainActor in
+                self?.emPrimeiroPlano = false
+                self?.procura()
+                self?.avaliaRemoto()
+                self?.avisaLA()
+            }
         }
         nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.emPrimeiroPlano = true; self?.avaliaRemoto(); self?.avisaLA() }
@@ -909,21 +922,35 @@ final class Conversor: NSObject, ObservableObject {
         emPrimeiroPlano = true
         // o relógio está com o adaptador: com o app do iPhone aberto, a vez é do iPhone
         if !bleConectado, central.state == .poweredOn { PonteRelogio.shared.pedirParaSoltar() }
+        procura()
+        registraInicio()
         completaAppNovo()
         verificaSilencio()
         atualizaTelaAcesa()
         conferePermissao()
         // o convite já cumpriu o papel: com o app aberto, a Live Activity começa sozinha
+        Self.tiraConvite()
+    }
+
+    private static func tiraConvite() {
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["aovivo"])
     }
 
-    /// App fechado e começou uma carga ou descarga: o iOS não deixa criar a Live Activity
-    /// em segundo plano, então vai uma notificação; o toque abre o app e ela começa.
+    /// App fechado, começou uma carga ou descarga, e a Apple não pôde começar a Live Activity (sem internet, por
+    /// exemplo): vai uma notificação; o toque abre o app e ela começa.
     private func convidarAoVivo(_ t: Telemetria) {
-        let titulo = t.carregando ? "Carregando a bateria · \(Fmt.w(t.pUsbc))" : "Alimentando · \(Fmt.w(t.pPortas))"
-        var texto = "Toque para ver ao vivo na tela de bloqueio."
-        if t.socValida { texto += " Bateria em \(Fmt.pct(t.soc))." }
-        avisar(titulo, texto, id: "aovivo")
+        guard ativ.querConvite else { return }
+        if prefsAlertas.convite {
+            var texto = "Toque para ver ao vivo na tela de bloqueio."
+            if t.socValida { texto += " Bateria em \(Fmt.pct(t.soc))." }
+            avisar(Self.tituloInicio(t), texto, id: "aovivo")
+        } else if prefsAlertas.inicio {
+            avisar(Self.tituloInicio(t), t.socValida ? "Bateria em \(Fmt.pct(t.soc))." : "", id: "inicio")
+        }
+    }
+
+    private static func tituloInicio(_ t: Telemetria) -> String {
+        t.carregando ? "Carregando a bateria · \(Fmt.w(t.pUsbc))" : "Alimentando · \(Fmt.w(t.pPortas))"
     }
 
     private func atualizaTelaAcesa() {
@@ -965,16 +992,10 @@ final class Conversor: NSObject, ObservableObject {
 
             let est = estimativa()
             for a in motor.processa(t, agora: Date(), tempoRestante: t.descarregando ? est?.tempo : nil) {
-                if a.id == "inicio" {
-                    if prefsAlertas.convite && ativ.querConvite {
-                        convidarAoVivo(t)
-                    } else if prefsAlertas.inicio {
-                        avisar(a.titulo, a.texto, id: a.id)
-                    }
-                    continue
-                }
+                if a.id == "inicio", ativ.avisaOComeco { continue }     // a Live Activity (ou o convite) já avisa
                 avisar(a.titulo, a.texto, id: a.id)
             }
+            if let d = motor.paraGuardar(Date()) { UserDefaults.standard.set(d, forKey: "motorSessao") }
             ativ.recebeu(t, tempo: est?.tempo)
         }
         if t.cargaCompleta { estavaCompleta = true }
@@ -1109,17 +1130,22 @@ final class Conversor: NSObject, ObservableObject {
     /// `anterior` sem `token`: a atividade acabou.
     func avisaLA(token: String? = nil, anterior: String? = nil) {
         let atual = token ?? (anterior == nil ? ativ.tokenPush : nil)
-        guard let k = Chaveiro.chaveAdaptador,
-              let site = URL(string: siteURL.trimmingCharacters(in: .whitespaces)) else { return }
         var j: [String: Any]
         if let atual {
             j = ["token": atual, "cap": capacidadeWh, "min": ativ.minutosDepois, "ble": laLocal]
+            if let s = ativ.paraOWorker { j["ses"] = s }
         } else if let anterior {
             j = ["token": anterior, "fim": true]
         } else { return }
-        guard let js = try? JSONSerialization.data(withJSONObject: j) else { return }
         laAvisoEm = Date()
         laAvisoLocal = atual != nil ? laLocal : nil
+        mandaLA(j)
+    }
+
+    /// POST /la: a hora (8 bytes) | o JSON | a assinatura. `volta`: o código http (0 = não saiu daqui) e o JSON da resposta.
+    private func mandaLA(_ j: [String: Any], volta: (@MainActor (Int, [String: Any]) -> Void)? = nil) {
+        guard let k = Chaveiro.chaveAdaptador, let site = URL(string: siteURL.trimmingCharacters(in: .whitespaces)),
+              let js = try? JSONSerialization.data(withJSONObject: j) else { volta?(0, [:]); return }
         let ms = UInt64(Date().timeIntervalSince1970 * 1000)
         var corpo = Data()
         for i in 0..<8 { corpo.append(UInt8((ms >> (8 * UInt64(i))) & 0xFF)) }
@@ -1134,9 +1160,76 @@ final class Conversor: NSObject, ObservableObject {
         // em segundo plano (o Bluetooth caiu, o app saiu da tela): pede uns segundos para terminar
         let caixa = TarefaFundo()
         caixa.id = UIApplication.shared.beginBackgroundTask(withName: "la") { caixa.termina() }
-        URLSession.shared.dataTask(with: req) { _, _, _ in
-            Task { @MainActor in caixa.termina() }
+        URLSession.shared.dataTask(with: req) { d, r, _ in
+            let cod = (r as? HTTPURLResponse)?.statusCode ?? 0
+            Task { @MainActor in
+                let o = d.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+                volta?(cod, o ?? [:])
+                caixa.termina()
+            }
         }.resume()
+    }
+
+    // MARK: Live Activity com o app fechado (1.3)
+
+    /// Como está o começo pela Apple, para mostrar em Ajustes; nil = ainda não falou com o Worker.
+    @Published private(set) var inicioLA: String?
+    @Published private(set) var inicioPronto = false
+    private var inicioMarca = ""
+    private var inicioEm = Date.distantPast
+
+    private var dadosInicio: [String: Any]? {
+        guard let c = ativ.codigoInicio else { return nil }
+        let ligada: Bool = ativ.automatica && ativ.permitidaNoSistema
+        let cap: Double = (capacidadeWh * 10).rounded() / 10
+        return ["inicio": c, "ligada": ligada, "cap": cap, "min": ativ.minutosDepois, "som": avisos]
+    }
+
+    /// Conta ao Worker o código de início e os ajustes: é com eles que a Apple começa a Live Activity com o app fechado.
+    /// Só quando algo mudou, quando o último não chegou, ou a cada 6 h.
+    func registraInicio() {
+        guard let j = dadosInicio else {
+            inicioLA = ativ.permitidaNoSistema ? "Ainda sem o código da Apple (só vem no app instalado pelo link)" : nil
+            return
+        }
+        var marca = siteURL
+        for k in j.keys.sorted() { marca += " \(j[k]!)" }
+        let validade: TimeInterval = inicioPronto ? 21_600 : 20
+        if marca == inicioMarca, Date().timeIntervalSince(inicioEm) < validade { return }
+        inicioMarca = marca
+        inicioEm = Date()
+        mandaLA(j) { [weak self] cod, r in self?.respostaInicio(cod, r) }
+    }
+
+    private func respostaInicio(_ cod: Int, _ r: [String: Any]) {
+        inicioPronto = cod == 200 && r["pronto"] as? Bool == true
+        switch cod {
+        case 200 where inicioPronto: inicioLA = nil
+        case 200: inicioLA = "Faltam os segredos APNS_ no Worker"
+        case 0: inicioLA = Chaveiro.chaveAdaptador == nil ? "Falta a chave do adaptador (Nome, Wi-Fi e internet)" : "Sem internet"
+        case 400: inicioLA = "O Worker de batt.frx9.com é antigo: publique o worker.js novo"
+        case 401: inicioLA = "A chave do app não é a do Worker"
+        default: inicioLA = "O Worker respondeu \(cod)"
+        }
+    }
+
+    /// Começou uma carga ou descarga com o app fechado: o Worker pede à Apple que comece a Live Activity neste iPhone.
+    private func pedeInicio(_ s: AdaptadorAtributos.ContentState, _ t: Telemetria) {
+        guard var j = dadosInicio, let d = try? JSONEncoder().encode(s), let cs = try? JSONSerialization.jsonObject(with: d) else {
+            convidarAoVivo(t)
+            return
+        }
+        j["comeca"] = true
+        j["cs"] = cs
+        j["titulo"] = Self.tituloInicio(t)
+        j["texto"] = t.socValida ? "Bateria em \(Fmt.pct(t.soc))" : "Live Activity do adaptador"
+        mandaLA(j) { [weak self] cod, r in
+            guard let self else { return }
+            self.respostaInicio(cod, r)
+            if cod == 200, r["foi"] as? Bool == true { self.ativ.pedidoAceito(); return }
+            if let m = r["motivo"] as? String, !m.isEmpty { self.inicioLA = "A Apple recusou o último pedido (\(m))" }
+            self.convidarAoVivo(t)
+        }
     }
 
     /// De tempos em tempos (e a cada pacote do Bluetooth): o Worker fica quieto só enquanto ouvir o app.
@@ -1258,20 +1351,54 @@ final class Conversor: NSObject, ObservableObject {
 
 extension Conversor: CBCentralManagerDelegate, CBPeripheralDelegate {
 
+    /// 1.3: o iOS abriu o app em segundo plano por causa do adaptador: devolve a conexão (ou o pedido dela) que guardou.
+    /// Vem antes do `centralManagerDidUpdateState`, que continua daqui.
+    func centralManager(_ c: CBCentralManager, willRestoreState dict: [String: Any]) {
+        guard let p = (dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral])?.first else { return }
+        peripheral = p
+        p.delegate = self
+    }
+
     func centralManagerDidUpdateState(_ c: CBCentralManager) {
         if c.state == .poweredOn {
             conexaoBLE = .procurando
-            c.scanForPeripherals(withServices: [svcUUID])
+            procura()
         } else {
+            if bleConectado {
+                soltou()
+                batidaLA()
+            }
             conexaoBLE = .bluetoothDesligado
-            bleConectado = false
+            peripheral = nil                 // deixa de valer; o identificador guardado traz de volta
         }
         atualizaConexao()
+    }
+
+    private static let chavePeriferico = "adaptadorBLE"
+
+    /// O pedido de conexão fica com o iOS até o adaptador aparecer, sem prazo e sem gastar a busca; é ele que acorda o
+    /// app. A busca serve para achar na primeira vez, e com o app na tela, se o iPhone tiver esquecido o aparelho.
+    func procura() {
+        guard central.state == .poweredOn, !bleConectado else { return }
+        if peripheral == nil, let s = UserDefaults.standard.string(forKey: Self.chavePeriferico), let id = UUID(uuidString: s) {
+            peripheral = central.retrievePeripherals(withIdentifiers: [id]).first
+        }
+        if let p = peripheral {
+            p.delegate = self
+            if p.state == .connected {           // o iOS manteve a conexão: falta só reencontrar os canais
+                central.stopScan()
+                p.discoverServices([svcUUID])
+                return
+            }
+            central.connect(p)
+        }
+        if peripheral == nil || emPrimeiroPlano { central.scanForPeripherals(withServices: [svcUUID]) } else { central.stopScan() }
     }
 
     func centralManager(_ c: CBCentralManager, didDiscover p: CBPeripheral,
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
         c.stopScan()
+        if let velho = peripheral, velho.identifier != p.identifier { c.cancelPeripheralConnection(velho) }
         peripheral = p
         p.delegate = self
         conexaoBLE = .conectando
@@ -1280,6 +1407,10 @@ extension Conversor: CBCentralManagerDelegate, CBPeripheralDelegate {
     }
 
     func centralManager(_ c: CBCentralManager, didConnect p: CBPeripheral) {
+        c.stopScan()
+        peripheral = p
+        p.delegate = self
+        UserDefaults.standard.set(p.identifier.uuidString, forKey: Self.chavePeriferico)
         conexaoBLE = .conectando
         atualizaConexao()
         p.discoverServices([svcUUID])
@@ -1287,6 +1418,19 @@ extension Conversor: CBCentralManagerDelegate, CBPeripheralDelegate {
 
     func centralManager(_ c: CBCentralManager, didDisconnectPeripheral p: CBPeripheral,
                         error: Error?) {
+        guard p.identifier == peripheral?.identifier else { return }     // um que já foi trocado por outro
+        soltou()
+        conexaoBLE = .procurando
+        atualizaConexao()
+        desconectouEm = Date()
+        batidaLA()                           // v9.3: o Worker volta a atualizar a Live Activity
+        agendaAvisoDeConexao()
+        // Volta a conectar sozinho quando o conversor reaparecer (vale em segundo plano).
+        c.connect(p)
+    }
+
+    /// A conexão acabou: ele sumiu, dormiu, ou o Bluetooth do iPhone foi desligado.
+    private func soltou() {
         cmdChar = nil
         histChar = nil
         wifiChar = nil
@@ -1299,22 +1443,14 @@ extension Conversor: CBCentralManagerDelegate, CBPeripheralDelegate {
         Historico.shared.desconectou()
         bleConectado = false
         bleCaiuEm = Date()
-        conexaoBLE = .procurando
-        atualizaConexao()
-        desconectouEm = Date()
-        batidaLA()                           // v9.3: o Worker volta a atualizar a Live Activity
-        agendaAvisoDeConexao()
         ativ.semConexao()
-        // Volta a conectar sozinho quando o conversor reaparecer (vale em segundo plano).
-        c.connect(p)
     }
 
     func centralManager(_ c: CBCentralManager, didFailToConnect p: CBPeripheral,
                         error: Error?) {
-        peripheral = nil
         conexaoBLE = .procurando
         atualizaConexao()
-        c.scanForPeripherals(withServices: [svcUUID])
+        procura()                            // pede de novo (o pedido não tem prazo)
     }
 
     func peripheral(_ p: CBPeripheral, didDiscoverServices error: Error?) {
@@ -1340,7 +1476,8 @@ extension Conversor: CBCentralManagerDelegate, CBPeripheralDelegate {
             }
             if ch.uuid == histUUID {
                 histChar = ch
-                p.setNotifyValue(true, for: ch)     // o histórico começa quando a assinatura confirmar
+                // o histórico começa quando a assinatura confirmar; se o iOS a manteve, já está
+                if ch.isNotifying { ligaHistorico(p, ch) } else { p.setNotifyValue(true, for: ch) }
             }
             if ch.uuid == telUUID {
                 p.setNotifyValue(true, for: ch)
@@ -1348,6 +1485,7 @@ extension Conversor: CBCentralManagerDelegate, CBPeripheralDelegate {
             }
         }
         bleConectado = true
+        central.stopScan()
         conexaoBLE = .conectado
         remoto.desconecta()                  // perto: o Bluetooth manda
         atualizaConexao()
@@ -1367,6 +1505,10 @@ extension Conversor: CBCentralManagerDelegate, CBPeripheralDelegate {
 
     func peripheral(_ p: CBPeripheral, didUpdateNotificationStateFor ch: CBCharacteristic, error: Error?) {
         guard ch.uuid == histUUID, ch.isNotifying, error == nil else { return }
+        ligaHistorico(p, ch)
+    }
+
+    private func ligaHistorico(_ p: CBPeripheral, _ ch: CBCharacteristic) {
         Historico.shared.conectou { [weak p] dado in
             guard let p, p.state == .connected else { return }
             p.writeValue(dado, for: ch, type: .withResponse)

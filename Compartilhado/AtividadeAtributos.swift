@@ -31,6 +31,8 @@ struct AdaptadorAtributos: ActivityAttributes {
         var pA: Double? = nil
         var vA: Double? = nil
         var iA: Double? = nil
+        /// 1.3: quando a carga ou a descarga começou. O app acordado no meio dela continua a conta daqui.
+        var inicioSessao: Date? = nil
     }
 
     var nome: String

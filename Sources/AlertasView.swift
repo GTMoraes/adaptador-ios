@@ -42,9 +42,8 @@ struct AlertasView: View {
                 Label("Mandar um aviso de teste", systemImage: "bell.badge")
             }
         } footer: {
-            Text("Os avisos chegam com o app em segundo plano e com o iPhone bloqueado, "
-                 + "enquanto o Bluetooth estiver conectado ao conversor. "
-                 + "Se o app for fechado à força (deslizando para cima), eles param.")
+            Text("Os avisos chegam com o app fechado e com o iPhone bloqueado: o iOS o acorda quando o conversor aparece no "
+                 + "Bluetooth. Se você fechar o app deslizando para cima, eles param até você abri-lo de novo.")
         }
     }
 
@@ -116,14 +115,14 @@ struct AlertasView: View {
             Toggle(isOn: $conv.prefsAlertas.convite) {
                 VStack(alignment: .leading) {
                     Text("Convite para a Live Activity")
-                    Text("Com o app fechado, quando começa a alimentar ou a carregar. Um toque e ela começa.")
+                    Text("Com o app fechado, se ela não puder começar sozinha (sem internet, por exemplo). Um toque e ela começa.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
             Toggle(isOn: $conv.prefsAlertas.inicio) {
                 VStack(alignment: .leading) {
                     Text("Começou a alimentar ou a carregar")
-                    Text("Aviso simples, quando não houver convite. Com uma porta em uso, também quando a outra começa")
+                    Text("Aviso simples, quando a Live Activity não avisa. Com uma porta em uso, também quando a outra começa")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }

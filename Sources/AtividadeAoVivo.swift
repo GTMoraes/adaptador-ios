@@ -11,19 +11,27 @@ import Foundation
 ///   de 7 h, ela é trocada por uma nova.
 /// - o tempo restante vai como data: o iOS anda com a contagem sozinho, e ela só
 ///   é recalculada quando a previsão muda de verdade (senão fica tremendo).
-/// - com o app em segundo plano, quem traz a Live Activity é o convite: uma
-///   notificação no começo da carga ou da descarga; um toque abre o app e ela começa.
+/// - 1.3: com o app fechado, quem começa é a Apple (push-to-start), a pedido do Worker. Quem pede ao Worker é este
+///   app, que o iOS acorda quando o adaptador aparece no Bluetooth; ou ninguém: o próprio Worker, quando o adaptador
+///   está no Wi-Fi. Se não der (sem internet, por exemplo), vai o convite: uma notificação; um toque abre o app e ela
+///   começa.
 /// - ao terminar, mostra o resumo ("Entregou 12 Wh em 40 min") e some sozinha
 ///   N minutos depois, mesmo com o ESP32 já dormindo (fim com data de saída).
 /// - v9.3: pela internet o app não acorda em segundo plano. A atividade nasce com código de push;
 ///   o app manda o código ao Worker (batt.frx9.com), e o Worker atualiza pela Apple (APNs) a cada
 ///   envio do ESP32, com a mesma conta daqui. Enquanto o app atualiza sozinho (Bluetooth, ou app
 ///   aberto pela internet), o Worker fica quieto.
+///
+/// 1.3: o iOS pode encerrar o app no meio de uma sessão e acordá-lo de novo no pacote seguinte. A sessão (quando
+/// começou, a energia de partida, se a pessoa dispensou) fica guardada no aparelho para ele continuar de onde estava.
 @MainActor
 final class AtividadeAoVivo: ObservableObject {
 
     static let shared = AtividadeAoVivo()
-    private init() {}
+    private init() {
+        if let d = UserDefaults.standard.data(forKey: "laSessao"),
+           let x = try? JSONDecoder().decode(SessaoLA.self, from: d) { sessao = x }
+    }
 
     @Published private(set) var rodando = false
     @Published private(set) var falha: String?
@@ -33,19 +41,33 @@ final class AtividadeAoVivo: ObservableObject {
     var aoMudarToken: ((String?, String?) -> Void)?
     private var tarefaToken: Task<Void, Never>?
 
-    /// Começa sozinha ao abrir o app com o conversor alimentando ou carregando.
+    /// 1.3: o código com que a Apple começa a atividade com o app fechado. Guardado: o iOS nem sempre o repete ao abrir.
+    @Published private(set) var codigoInicio: String? = UserDefaults.standard.string(forKey: "laCodigoInicio")
+    /// O código, a chave "Começar sozinha" ou o tempo na tela mudou: o Conversor conta ao Worker.
+    var aoMudarInicio: (() -> Void)?
+    /// Começou uma sessão com o app fechado: o Conversor pede a atividade ao Worker.
+    var aoPrecisarComecar: ((AdaptadorAtributos.ContentState, Telemetria) -> Void)?
+    /// A Apple aceitou o pedido e mesmo assim nada apareceu: o Conversor manda o convite.
+    var aoNaoAparecer: ((Telemetria) -> Void)?
+    /// A atividade apareceu: o convite, se foi, não serve mais.
+    var aoAparecer: (() -> Void)?
+    private var observando = false
+
+    /// Começa sozinha com o conversor alimentando ou carregando (com o app aberto ou, pela Apple, fechado).
     @Published var automatica: Bool = UserDefaults.standard.object(forKey: "laAuto") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(automatica, forKey: "laAuto") }
+        didSet { UserDefaults.standard.set(automatica, forKey: "laAuto"); aoMudarInicio?() }
     }
     /// Minutos que ela fica na tela depois que a carga ou a descarga termina.
     @Published var minutosDepois: Int = UserDefaults.standard.object(forKey: "laSome") as? Int ?? 5 {
-        didSet { UserDefaults.standard.set(minutosDepois, forKey: "laSome") }
+        didSet { UserDefaults.standard.set(minutosDepois, forKey: "laSome"); aoMudarInicio?() }
     }
 
     var permitidaNoSistema: Bool { ActivityAuthorizationInfo().areActivitiesEnabled }
 
     /// Vale mandar o convite: não há Live Activity, o app está fechado e ela poderia começar.
     var querConvite: Bool { activity == nil && !appAtivo && automatica && permitidaNoSistema }
+    /// Com o app fechado, é ela (ou o convite) que avisa o começo: o aviso simples não precisa ir junto.
+    var avisaOComeco: Bool { !appAtivo && automatica && permitidaNoSistema }
 
     static let nome = "DeWalt 20V"
     private static let renovarApos: TimeInterval = 7 * 3600
@@ -53,32 +75,117 @@ final class AtividadeAoVivo: ObservableObject {
     private static let pulsacao: TimeInterval = 30
     private static let validade: TimeInterval = 120
     private static let semConexaoMax: TimeInterval = 10 * 60
+    /// Com o app fechado: espera a negociação do USB-C assentar antes de pedir a atividade.
+    private static let esperaInicio: TimeInterval = 6
+    /// Um aparelho já cheio dá "carguinhas": parado há menos que isto, a saída só chama depois de entregar 0,3 Wh.
+    private static let quieto: TimeInterval = 15 * 60
+    private static let minimoWh = 0.3
+    /// A Apple aceitou o pedido: tempo para a atividade aparecer, antes do convite.
+    private static let esperaAparecer: TimeInterval = 25
 
     private var activity: Activity<AdaptadorAtributos>?
     private var ultimoEstado: AdaptadorAtributos.ContentState?
     private var ultimoEnvio = Date.distantPast
     private var inicioAtividade: Date?
     private var appAtivo = false
-    /// A pessoa encerrou (aqui ou na tela de bloqueio): não volta sozinha até a sessão acabar.
-    private var dispensada = false
+    private var pedidoEm: Date?
+    private var procurouEm = Date.distantPast
+
+    /// Uma carga ou uma descarga, do começo ao fim. Guardada no aparelho (veja o alto do arquivo).
+    private struct SessaoLA: Codable {
+        var tipo = -1                       // alimentando ou carregando; -1 = nunca houve
+        var inicio = Date.distantPast
+        var base = 0.0                      // o contador de energia quando começou
+        var vista = Date.distantPast        // o último pacote com ela em andamento
+        var sono = 0                        // quanto o ESP32 tinha dormido até ali: ele só dorme depois que ela acaba
+        var fim: Date?                      // nil = em andamento
+        /// A pessoa encerrou (aqui ou na tela de bloqueio): não volta sozinha até a sessão acabar.
+        var dispensada = false
+        /// A atividade (ou o convite) desta sessão já foi pedida.
+        var chamada = false
+        /// Aparelho recém-conectado: chama logo, sem esperar 0,3 Wh.
+        var nova = true
+    }
+    private var sessao = SessaoLA() { didSet { sessaoMudou = true } }
+    private var sessaoMudou = false
+    private var sessaoGuardadaEm = Date.distantPast
+    private var pacoteEm = Date.distantPast
 
     private var ultimaTel: Telemetria?
     private var ultimoTempo: TimeInterval?
     private var paradoDesde: Date?
     private var semConexaoDesde: Date?
+    private var verificouEm = Date.distantPast
 
     // Estado firme (4 s seguidos): a negociação do PD passa por 0 A e não pode virar fim de sessão.
     private var firme = -1
     private var candidato = -1
     private var candidatoDesde = Date.distantPast
     private var baseCandidato = 0.0
-    private var baseEnergia = 0.0
     private var resumo: String?
     private var ancoraEstado = -1
     private var ancoraFim: Date?
     private var ancoraInicio: Date?
 
     // MARK: Ciclo de vida
+
+    /// 1.3: na abertura do processo, com ou sem tela. O iOS abre o app em segundo plano quando a Apple começa a
+    /// atividade: dali saem o código para ela andar e a própria atividade.
+    func observa() {
+        guard !observando else { return }
+        observando = true
+        adota()
+        Task { @MainActor [weak self] in
+            for await d in Activity<AdaptadorAtributos>.pushToStartTokenUpdates {
+                guard let self else { return }
+                let h = Self.hexa(d)
+                if h != self.codigoInicio {
+                    self.codigoInicio = h
+                    UserDefaults.standard.set(h, forKey: "laCodigoInicio")
+                }
+                self.aoMudarInicio?()
+            }
+        }
+        Task { @MainActor [weak self] in
+            for await a in Activity<AdaptadorAtributos>.activityUpdates { self?.chegou(a) }
+        }
+    }
+
+    /// Uma atividade nova no iPhone: a que a Apple começou, ou a que o próprio app acabou de criar.
+    private func chegou(_ a: Activity<AdaptadorAtributos>) {
+        verificaSeAcabou()
+        guard a.activityState == .active || a.activityState == .stale else { return }
+        guard let atual = activity else { assume(a); return }
+        // as duas pontas ao mesmo tempo (o app abriu com o pedido a caminho): fica a que já estava
+        if atual.id != a.id { Task { await a.end(nil, dismissalPolicy: .immediate) } }
+    }
+
+    private func assume(_ a: Activity<AdaptadorAtributos>) {
+        activity = a
+        ultimoEstado = a.content.state
+        ultimoEnvio = .distantPast
+        marcaInicio(a)
+        rodando = true
+        falha = nil
+        pedidoEm = nil
+        sessao.chamada = true
+        guardaSessao()
+        observaToken(a)
+        // parada há tempo (o app foi fechado à força, por exemplo): sem notícia do adaptador em 20 s, sai da tela (verifica)
+        let vista = a.content.state.atualizado
+        if Date().timeIntervalSince(vista) > Self.semConexaoMax { semConexaoDesde = vista }
+        aoAparecer?()
+    }
+
+    /// Quando esta atividade começou (o iOS não diz): para a troca depois de 7 h.
+    private func marcaInicio(_ a: Activity<AdaptadorAtributos>) {
+        let d = UserDefaults.standard
+        if d.string(forKey: "laId") != a.id || d.object(forKey: "laInicio") == nil {
+            d.set(a.id, forKey: "laId")
+            d.set(Date(), forKey: "laInicio")
+        }
+        inicioAtividade = d.object(forKey: "laInicio") as? Date
+    }
 
     func appFicouAtivo(_ ativo: Bool) {
         appAtivo = ativo
@@ -102,25 +209,30 @@ final class AtividadeAoVivo: ObservableObject {
             $0.activityState == .active || $0.activityState == .stale
         }
         guard let primeira = vivas.first else { return }
-        activity = primeira
-        observaToken(primeira)
-        inicioAtividade = UserDefaults.standard.object(forKey: "laInicio") as? Date ?? Date()
-        rodando = true
+        assume(primeira)
         for sobra in vivas.dropFirst() {
             Task { await sobra.end(nil, dismissalPolicy: .immediate) }
         }
     }
 
     func iniciarManual() {
-        dispensada = false
+        sessao.dispensada = false
         if !Self.ativo(firme) { paradoDesde = Date() }   // o prazo para sumir conta a partir de agora
         guard let t = ultimaTel else { falha = "Sem dados do conversor ainda."; return }
+        adota()
         if activity == nil { inicia(t) }
     }
 
     func encerrarManual() {
-        dispensada = true
+        dispensou()
         encerra()
+    }
+
+    /// Só conta com a carga ou a descarga em andamento: tirar da tela o resumo de uma que acabou não vale para a próxima.
+    private func dispensou() {
+        guard Self.ativo(firme) || Self.ativo(candidato) else { return }
+        sessao.dispensada = true
+        guardaSessao()
     }
 
     // MARK: Dados
@@ -135,6 +247,8 @@ final class AtividadeAoVivo: ObservableObject {
         let estado = Self.codigo(t)
         let agora = Date()
 
+        if agora.timeIntervalSince(pacoteEm) > 60 { alcanca(t, agora) }
+        pacoteEm = agora
         if estado != candidato {
             candidato = estado
             candidatoDesde = agora
@@ -145,17 +259,26 @@ final class AtividadeAoVivo: ObservableObject {
             firme = estado
         }
 
-        // terminou há N minutos (e o ESP32 ainda não dormiu): sai da tela
-        if !Self.ativo(firme), firme >= 0, let p = paradoDesde,
+        // terminou há N minutos (e o ESP32 ainda não dormiu): sai da tela. Com algo começando agora, não: a atividade
+        // pode ser a que a Apple acabou de criar para isso
+        if !Self.ativo(firme), !Self.ativo(estado), firme >= 0, let p = paradoDesde,
            agora.timeIntervalSince(p) > Double(minutosDepois) * 60 {
             if activity != nil { encerra() }
             return
         }
 
+        if Self.ativo(firme), estado == firme {
+            sessao.vista = agora
+            sessao.sono = t.segDormindo
+            if agora.timeIntervalSince(sessaoGuardadaEm) > 30 { guardaSessao() }
+        }
+
         if activity != nil {
             envia(monta(t, estado: estado, tempo: tempo))
-        } else {
+        } else if appAtivo {
             tentaIniciarSozinha(t)
+        } else {
+            tentaPelaApple(t)
         }
     }
 
@@ -201,10 +324,18 @@ final class AtividadeAoVivo: ObservableObject {
 
     /// Chamado de tempos em tempos pelo app.
     func verifica() {
-        verificaSeAcabou()
-        if let d = semConexaoDesde, Date().timeIntervalSince(d) > Self.semConexaoMax {
+        adota()                                 // com uma em mãos, só confere se ela acabou
+        // 1.3: o app estava suspenso e acordou: quase sempre porque o adaptador voltou. Espera os pacotes dele.
+        let agora = Date()
+        if let d = semConexaoDesde, agora.timeIntervalSince(verificouEm) > 30 {
+            semConexaoDesde = max(d, agora.addingTimeInterval(20 - Self.semConexaoMax))
+        }
+        verificouEm = agora
+        if let d = semConexaoDesde, agora.timeIntervalSince(d) > Self.semConexaoMax {
             semConexaoDesde = nil
             encerra()
+            sessao.chamada = false              // se ele voltar com a sessão ainda andando, ela vem de novo
+            guardaSessao()
         }
     }
 
@@ -218,39 +349,123 @@ final class AtividadeAoVivo: ObservableObject {
         e == AdaptadorAtributos.carregando ? t.eEntrouBat : t.eSaida     // v9.4: com a USB-A
     }
 
+    /// 1.3: o primeiro pacote depois de um tempo sem nenhum (o adaptador longe, ou o app fora da memória). A sessão que
+    /// estava em andamento é a que a atividade mostra, se o Worker a seguiu nesse tempo, ou a daqui.
+    private func alcanca(_ t: Telemetria, _ agora: Date) {
+        let parado = Double(t.repousoMin) * 60
+        if let u = activity?.content.state, u.atualizado.timeIntervalSince(sessao.vista) > 60, u.atualizado > pacoteEm {
+            if Self.ativo(u.estado) {
+                // o que passou desde a última atualização dele, na mesma potência
+                let desde = max(0, agora.timeIntervalSince(u.atualizado) - parado)
+                let wh = u.energiaSessao + (u.estado == AdaptadorAtributos.carregando ? u.pBat : u.pUsbc) * desde / 3600
+                sessao = SessaoLA(tipo: u.estado, inicio: u.inicioSessao ?? u.atualizado,
+                                  base: max(0, Self.contador(t, u.estado) - wh), vista: u.atualizado, sono: t.segDormindo,
+                                  chamada: true)
+                continua()
+            } else if let r = u.resumo {
+                resumo = r                      // ele estava lá e viu o fim
+                firme = u.estado
+                paradoDesde = agora.addingTimeInterval(-parado)
+            }
+            return
+        }
+        guard Self.ativo(sessao.tipo), sessao.fim == nil else { return }
+        if t.segDormindo == sessao.sono, Self.contador(t, sessao.tipo) >= sessao.base - 0.001 {
+            if firme < 0 { continua() }         // o iOS encerrou o app no meio dela
+        } else {
+            // o ESP32 dormiu desde então, ou os contadores zeraram (outra bateria): aquela acabou, e o que houver é novo
+            sessao.fim = sessao.vista
+            if firme >= 0 { firme = AdaptadorAtributos.parado; candidato = firme }
+        }
+    }
+
+    /// A sessão segue, sem esperar os 4 s: se ela já acabou, os próximos pacotes dizem.
+    private func continua() {
+        firme = sessao.tipo
+        candidato = sessao.tipo
+        candidatoDesde = sessao.inicio
+        resumo = nil
+        paradoDesde = nil
+    }
+
     private func mudouFirme(de antes: Int, para depois: Int, _ t: Telemetria) {
+        defer { guardaSessao() }
         if Self.ativo(depois) {
             // sessão nova (inclusive troca direta de alimentar para carregar)
-            baseEnergia = baseCandidato
-            inicioSessao = candidatoDesde
+            let parada = candidatoDesde.timeIntervalSince(sessao.fim ?? sessao.vista)
+            sessao = SessaoLA(tipo: depois, inicio: candidatoDesde, base: baseCandidato, vista: candidatoDesde, sono: t.segDormindo,
+                              dispensada: antes >= 0 && sessao.dispensada, chamada: activity != nil,
+                              nova: depois == AdaptadorAtributos.carregando || depois != sessao.tipo || parada >= Self.quieto)
             resumo = nil
             paradoDesde = nil
             return
         }
         // acabou (ou começou parado)
         if paradoDesde == nil { paradoDesde = candidatoDesde }
-        dispensada = false
-        if Self.ativo(antes) {
-            let wh = max(0, Self.contador(t, antes) - baseEnergia)
-            let ultimo = ultimoEstado
-            let duracao = candidatoDesde.timeIntervalSince(inicioSessao ?? candidatoDesde)
-            if antes == AdaptadorAtributos.carregando {
-                resumo = "Carregou \(Fmt.wh(wh)) em \(Fmt.duracao(duracao))" + ((ultimo?.cheia ?? false) ? " · cheia" : "")
-            } else {
-                resumo = "Entregou \(Fmt.wh(wh)) em \(Fmt.duracao(duracao))"
-            }
+        sessao.dispensada = false
+        pedidoEm = nil
+        guard Self.ativo(antes), sessao.fim == nil else { return }
+        // sem pacotes há mais de 1 min, ela acabou no caminho: o ESP32 conta os minutos parado
+        var fim = candidatoDesde
+        if fim.timeIntervalSince(sessao.vista) > 60 { fim = max(sessao.vista, fim.addingTimeInterval(-Double(t.repousoMin) * 60)) }
+        sessao.fim = fim
+        let wh = max(0, Self.contador(t, antes) - sessao.base)
+        let duracao = fim.timeIntervalSince(sessao.inicio)
+        if antes == AdaptadorAtributos.carregando {
+            resumo = "Carregou \(Fmt.wh(wh)) em \(Fmt.duracao(duracao))" + ((ultimoEstado?.cheia ?? false) ? " · cheia" : "")
+        } else {
+            resumo = "Entregou \(Fmt.wh(wh)) em \(Fmt.duracao(duracao))"
         }
     }
 
-    /// Quando a sessão firme começou (para a duração do resumo).
-    private var inicioSessao: Date?
+    private func guardaSessao() {
+        guard sessaoMudou, let d = try? JSONEncoder().encode(sessao) else { return }
+        sessaoMudou = false
+        sessaoGuardadaEm = Date()
+        UserDefaults.standard.set(d, forKey: "laSessao")
+    }
 
     private func tentaIniciarSozinha(_ t: Telemetria) {
-        guard appAtivo, automatica, !dispensada else { return }
+        guard appAtivo, automatica, !sessao.dispensada else { return }
         let e = Self.codigo(t)
         guard e == AdaptadorAtributos.alimentando || e == AdaptadorAtributos.carregando else { return }
-        inicia(t)
+        adota()                                 // o iOS pode demorar a contar ao app recém-aberto de uma que já está na tela
+        if activity == nil { inicia(t) }
     }
+
+    /// 1.3: com o app fechado, o iOS não deixa criar a atividade: o Worker pede à Apple. Uma vez por sessão.
+    private func tentaPelaApple(_ t: Telemetria) {
+        let agora = Date()
+        if let p = pedidoEm, agora.timeIntervalSince(p) > Self.esperaAparecer {
+            pedidoEm = nil
+            aoNaoAparecer?(t)
+            return
+        }
+        // pode já haver uma: a que o Worker começou, ou a de antes, que o iOS demorou a contar ao app recém-aberto
+        if agora.timeIntervalSince(procurouEm) >= 5 {
+            procurouEm = agora
+            adota()
+            if activity != nil { envia(monta(t, estado: Self.codigo(t), tempo: ultimoTempo)); return }
+        }
+        guard automatica, !sessao.dispensada, !sessao.chamada, Self.ativo(firme), Self.codigo(t) == firme,
+              agora.timeIntervalSince(sessao.inicio) >= Self.esperaInicio,
+              sessao.nova || Self.contador(t, firme) - sessao.base >= Self.minimoWh,
+              permitidaNoSistema else { return }
+        sessao.chamada = true
+        guardaSessao()
+        aoPrecisarComecar?(monta(t, estado: firme, tempo: ultimoTempo), t)
+    }
+
+    /// A sessão em andamento, para o Worker seguir a mesma conta quando o app sair de perto.
+    var paraOWorker: [String: Any]? {
+        guard Self.ativo(firme), sessao.fim == nil else { return nil }
+        let base: Double = (sessao.base * 1000).rounded() / 1000
+        let ini = Int(sessao.inicio.timeIntervalSince1970)
+        return ["e": firme, "base": base, "ini": ini]
+    }
+
+    /// A Apple aceitou: a atividade deve aparecer em segundos.
+    func pedidoAceito() { if activity == nil { pedidoEm = Date() } }
 
     private func inicia(_ t: Telemetria) {
         guard appAtivo else { falha = "Abra o app para começar a Live Activity."; return }
@@ -273,13 +488,14 @@ final class AtividadeAoVivo: ObservableObject {
                 activity = try Activity.request(attributes: AdaptadorAtributos(nome: Self.nome), content: conteudo,
                                                 pushType: nil)
             }
-            if let a = activity { observaToken(a) }
-            inicioAtividade = Date()
-            UserDefaults.standard.set(inicioAtividade, forKey: "laInicio")
+            if let a = activity { observaToken(a); marcaInicio(a) }
             ultimoEstado = estado
             ultimoEnvio = Date()
             rodando = true
             falha = nil
+            pedidoEm = nil
+            sessao.chamada = true
+            guardaSessao()
         } catch {
             activity = nil
             rodando = false
@@ -307,7 +523,7 @@ final class AtividadeAoVivo: ObservableObject {
         guard let a = activity else { return }
         switch a.activityState {
         case .dismissed:
-            dispensada = true
+            dispensou()
             largaToken()
             activity = nil
             ultimoEstado = nil
@@ -329,7 +545,7 @@ final class AtividadeAoVivo: ObservableObject {
         tarefaToken = Task { @MainActor [weak self] in
             for await d in a.pushTokenUpdates {
                 guard let self, !Task.isCancelled else { return }
-                let h = d.map { String(format: "%02x", $0) }.joined()
+                let h = Self.hexa(d)
                 let antes = self.tokenPush
                 guard h != antes else { continue }
                 self.tokenPush = h
@@ -337,6 +553,8 @@ final class AtividadeAoVivo: ObservableObject {
             }
         }
     }
+
+    private static func hexa(_ d: Data) -> String { d.map { String(format: "%02x", $0) }.joined() }
 
     private func largaToken() {
         tarefaToken?.cancel()
@@ -351,7 +569,7 @@ final class AtividadeAoVivo: ObservableObject {
         let agora = Date()
         if !forcar, let u = ultimoEstado {
             let mudou = s.estado != u.estado || Int(s.soc) != Int(u.soc) || s.fim != u.fim
-                || s.cheia != u.cheia || s.ventoinha != u.ventoinha
+                || s.cheia != u.cheia || s.ventoinha != u.ventoinha || s.resumo != u.resumo
             let andou = abs(s.pUsbc - u.pUsbc) >= 0.5
             let espera = agora.timeIntervalSince(ultimoEnvio)
             guard mudou || (andou && espera >= Self.intervaloMinimo) || espera >= Self.pulsacao else { return }
@@ -386,11 +604,11 @@ final class AtividadeAoVivo: ObservableObject {
         let tipo = Self.ativo(firme) ? firme : estado
         let contador = Self.contador(t, tipo)
         if Self.ativo(firme) {
-            if contador < baseEnergia { baseEnergia = contador }   // contadores zeraram
+            if contador < sessao.base { sessao.base = contador }   // contadores zeraram
         } else if contador < baseCandidato {
             baseCandidato = contador
         }
-        let base = Self.ativo(firme) ? baseEnergia : baseCandidato
+        let base = Self.ativo(firme) ? sessao.base : baseCandidato
         // v9.4: a USB-A entra na potência das portas; só ela: tensão e corrente dela
         let soA = t.soUsbA
         let porta: String? = t.usbaEmUso && !t.carregando ? (soA ? "USB-A" : "USB-C e A") : nil
@@ -417,7 +635,8 @@ final class AtividadeAoVivo: ObservableObject {
             portaSaida: ativo ? porta : nil,
             pA: duas ? t.pUsbA : nil,
             vA: duas ? t.usbaV : nil,
-            iA: duas ? t.usbaA : nil)
+            iA: duas ? t.usbaA : nil,
+            inicioSessao: Self.ativo(firme) ? sessao.inicio : nil)
     }
 
     static func codigo(_ t: Telemetria) -> Int {

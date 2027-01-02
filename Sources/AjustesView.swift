@@ -381,7 +381,7 @@ struct AjustesView: View {
             Toggle(isOn: $ativ.automatica) {
                 VStack(alignment: .leading) {
                     Text("Começar sozinha")
-                    Text("Com o app aberto, ou pelo convite quando ele estiver fechado")
+                    Text("Ao conectar um aparelho ou o carregador, também com o app fechado")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -394,6 +394,14 @@ struct AjustesView: View {
             if !ativ.permitidaNoSistema {
                 Label("Desligadas para o Adaptador em Ajustes do iPhone", systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
+            } else if ativ.automatica {
+                if let m = conv.inicioLA {
+                    Label("Com o app fechado, ainda não: " + m, systemImage: "exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(.orange)
+                } else if conv.inicioPronto {
+                    Label("Pronta para começar com o app fechado", systemImage: "checkmark.circle")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
             if let f = ativ.falha {
                 Text(f).font(.caption).foregroundStyle(.orange)
@@ -410,9 +418,10 @@ struct AjustesView: View {
         } header: {
             Text("Live Activity")
         } footer: {
-            Text("O iOS só deixa começar com o app aberto. Com ele fechado, no começo de uma carga ou descarga chega um "
-                 + "convite (Ajustes › Avisos); um toque e ela começa. Ao terminar, mostra o resumo e some no tempo escolhido. "
-                 + "É trocada por uma nova quando o app é aberto depois de 7 h (o limite do iOS é 8 h).")
+            Text("Com o app fechado, quem começa é a Apple, a pedido de batt.frx9.com: quando o adaptador aparece no Bluetooth "
+                 + "do iPhone, ou quando ele avisa pelo Wi-Fi. Sem internet no iPhone, chega um convite; um toque e ela começa. "
+                 + "Se você fechar o app deslizando para cima, ou desligar o Bluetooth, abra-o uma vez: antes disso o iOS não o acorda. "
+                 + "Ao terminar, mostra o resumo e some no tempo escolhido. Passando de 8 h, o iOS a encerra; abrir o app traz outra.")
         }
     }
 

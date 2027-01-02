@@ -508,7 +508,7 @@ struct RegsIP: Equatable {
     let r00: Int, r02: Int, r03: Int, r0b: Int
 }
 
-enum EstadoConversor {
+enum EstadoConversor: String, Codable {
     case carregando, saindo, parado, dormindo
 
     var rotulo: String {

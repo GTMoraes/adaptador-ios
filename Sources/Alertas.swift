@@ -19,7 +19,7 @@ struct PrefsAlertas: Codable, Equatable {
     var parouSaida = true
     var parouEntrada = true
     var inicio = false
-    /// Com o app fechado, no começo da carga ou da descarga: notificação que abre a Live Activity.
+    /// Com o app fechado, se a Apple não puder começar a Live Activity: notificação que a abre com um toque.
     var convite = true
     // velocidade
     var queda = true
@@ -68,11 +68,13 @@ struct Alerta {
 ///   bateria sair da faixa com folga (histerese).
 /// - Potência: média móvel de ~15 s. "Queda" = abaixo de 60% do pico da sessão
 ///   por 30 s; "fim do dispositivo" = abaixo de 25% do pico (e de 4 W) por 60 s.
+/// - 1.3: o iOS pode encerrar o app no meio de uma sessão e acordá-lo no pacote seguinte. Ela fica guardada, para o
+///   aviso do fim contar a energia e o tempo desde o começo de verdade.
 final class MotorAlertas {
 
     var prefs = PrefsAlertas()
 
-    private struct Sessao {
+    private struct Sessao: Codable {
         let tipo: EstadoConversor
         let inicio: Date
         let eInicialC: Double
@@ -81,7 +83,7 @@ final class MotorAlertas {
         /// v9.4: o que já tinha saído por cada porta no começo (para dividir o total no fim)
         var eIniC = 0.0
         var eIniA = 0.0
-        /// v9.5: uma saída só vira aviso (começo, convite da Live Activity e fim) depois de entregar 0,3 Wh.
+        /// v9.5: uma saída só vira aviso (começo e fim) depois de entregar 0,3 Wh.
         /// Um aparelho já cheio dá "carguinhas" de tempos em tempos (liga e desliga sozinho): não avisa.
         var confirmada = false
         var querInicio = false
@@ -112,7 +114,7 @@ final class MotorAlertas {
         var picoFim: Double { self == .c ? 10 : 3 }
         var pisoFim: Double { self == .c ? 4 : 1.5 }
     }
-    private struct SessaoPorta {
+    private struct SessaoPorta: Codable {
         let inicio: Date
         let eInicial: Double
         /// v9.5: só avisa (começo e fim) depois de a porta entregar 0,3 Wh (as "carguinhas" ficam quietas)
@@ -144,6 +146,44 @@ final class MotorAlertas {
 
     /// Estado "firme" atual (para o aviso de conexão perdida).
     var estadoFirme: EstadoConversor? { firme }
+
+    // MARK: A sessão de um processo para o outro (1.3)
+
+    private struct Guardada: Codable {
+        var em: Date
+        var sessao: Sessao?
+        var portas: [String: SessaoPorta]
+        var cheia: Bool
+    }
+    private var anterior: Guardada?
+    private var guardouEm = Date.distantPast
+    private var guardouSessao = false
+
+    func retoma(_ d: Data) {
+        anterior = try? JSONDecoder().decode(Guardada.self, from: d)
+        guardouSessao = anterior?.sessao != nil
+    }
+
+    /// O que guardar agora; nil = nada mudou que valha a pena (com sessão, de 30 em 30 s).
+    func paraGuardar(_ agora: Date) -> Data? {
+        let tem = sessao != nil
+        guard firme != nil, tem != guardouSessao || (tem && agora.timeIntervalSince(guardouEm) >= 30) else { return nil }
+        guardouSessao = tem
+        guardouEm = agora
+        let p = Dictionary(uniqueKeysWithValues: portas.map { ($0.key.rawValue, $0.value) })
+        return try? JSONEncoder().encode(Guardada(em: agora, sessao: sessao, portas: p, cheia: avisouCheia))
+    }
+
+    /// No primeiro estado firme do processo: a sessão que o anterior deixou, se ainda puder ser a mesma.
+    private func retomaSessao(_ t: Telemetria, _ agora: Date) {
+        defer { anterior = nil }
+        guard let a = anterior, let s = a.sessao, agora.timeIntervalSince(a.em) < 600 else { return }
+        let c = s.tipo == .saindo ? t.eSaida : t.eEntrouC, b = s.tipo == .saindo ? t.eSaiuBat : t.eEntrouBat
+        guard c >= s.eInicialC - 0.001, b >= s.eInicialBat - 0.001 else { return }      // trocou de bateria: zerou
+        sessao = s
+        avisouCheia = avisouCheia || a.cheia
+        for (k, x) in a.portas { if let p = Porta(rawValue: k) { portas[p] = x } }
+    }
 
     func processa(_ t: Telemetria, agora: Date, tempoRestante: TimeInterval?) -> [Alerta] {
         var saida: [Alerta] = []
@@ -221,7 +261,7 @@ final class MotorAlertas {
 
         // 3. potência dentro da sessão
         if var s = sessao, firme == s.tipo {
-            // v9.5: a saída confirma com 0,3 Wh entregues; só então o aviso de começo (e o convite)
+            // v9.5: a saída confirma com 0,3 Wh entregues; só então o aviso de começo
             if s.tipo == .saindo, !s.confirmada, t.eSaida - s.eInicialC >= 0.3 {
                 s.confirmada = true
                 if s.querInicio {
@@ -383,6 +423,7 @@ final class MotorAlertas {
     private func transicao(de antes: EstadoConversor?, para depois: EstadoConversor,
                            _ t: Telemetria, _ agora: Date) -> [Alerta] {
         var saida: [Alerta] = []
+        if antes == nil { retomaSessao(t, agora) }
         // fim da sessão anterior
         if let s = sessao, s.tipo != depois {
             let dur = agora.timeIntervalSince(s.inicio)
@@ -415,12 +456,11 @@ final class MotorAlertas {
             sessao = nil
         }
         // começo de sessão nova
-        if depois == .saindo || depois == .carregando {
+        if sessao == nil, depois == .saindo || depois == .carregando {
             sessao = Sessao(tipo: depois, inicio: agora, eInicialC: depois == .saindo ? t.eSaida : t.eEntrouC,
                             eInicialBat: depois == .saindo ? t.eSaiuBat : t.eEntrouBat, socInicial: t.soc,
                             eIniC: t.eSaiuC, eIniA: t.eSaiuA)
-            // "inicio" sai também para o convite da Live Activity; o Conversor decide qual dos dois mandar
-            if prefs.inicio || prefs.convite, antes != nil {
+            if prefs.inicio, antes != nil {
                 if depois == .saindo {
                     sessao?.querInicio = true           // sai quando a saída confirmar (0,3 Wh): processa()
                 } else {

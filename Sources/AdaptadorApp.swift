@@ -1,7 +1,9 @@
 import SwiftUI
+import UIKit
 
 @main
 struct AdaptadorApp: App {
+    @UIApplicationDelegateAdaptor(Delegado.self) private var delegado
     @StateObject private var conv = Conversor.shared
     @StateObject private var ativ = AtividadeAoVivo.shared
 
@@ -15,6 +17,19 @@ struct AdaptadorApp: App {
                 .environmentObject(ativ)
                 .preferredColorScheme(.dark)
         }
+    }
+}
+
+/// 1.3: o iOS também abre o app em segundo plano, sem tela: quando o adaptador aparece no Bluetooth e quando a Apple começa
+/// a Live Activity. Quem atende os dois tem de existir já aqui; esperar a tela seria esperar você abrir o app.
+final class Delegado: UIResponder, UIApplicationDelegate {
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        MainActor.assumeIsolated {
+            _ = Conversor.shared
+            AtividadeAoVivo.shared.observa()
+        }
+        return true
     }
 }
 
